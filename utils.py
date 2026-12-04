@@ -1,42 +1,22 @@
-# utils.py — утилиты, HTTP-клиент ISS, резолвер кодов, зоны A/B, payoff
-# ВАЖНО: этот файл НЕ импортирует ничего из проекта — только stdlib + numpy/pandas/requests/streamlit
+# utils.py — утилиты, форматы, зоны A/B, payoff, Black-Scholes
 from __future__ import annotations
 import math
 import re
-import time
 import uuid
-import urllib3
 from datetime import datetime, date, timedelta
 
 import numpy as np
 import pandas as pd
-import requests
-import streamlit as st
-from requests.adapters import HTTPAdapter, Retry
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ── Константы ──
-API_BASE_URL = "https://iss.moex.com/iss/apps/option-calc/v1"
 ASSET_TYPE_MAP = {
-    "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
-    "Товар": "commodity", "Индекс": "index",
+    'Фьючерс': 'futures', 'Акция': 'share', 'Валюта': 'currency',
+    'Товар': 'commodity', 'Индекс': 'index',
 }
-_SHARE_TO_FUTURE_ALIAS = {
-    "GAZP": "GAZR", "SBER": "SBRF", "SBERP": "SBPR",
-    "MTSS": "MTSI", "SNGS": "SNGR", "SNGSP": "SNGP", "TRNFP": "TRNF",
-}
-_UI_TO_ASSET_TYPES = {
-    "Акция":   [("share",     None)],
-    "Фьючерс": [("futures",   None)],
-    "Индекс":  [("index",     None), ("futures", "index")],
-    "Валюта":  [("currency",  None), ("futures", "currency")],
-    "Товар":   [("commodity", None), ("futures", "commodity")],
-}
-
-DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
-ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+DEFAULT_COMM_OPTIONS_PCT = 0.05
+DEFAULT_COMM_OPTIONS_MIN = 20.0
 BELL = "🔔"
+ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
@@ -69,95 +49,6 @@ MOEX_INSTRUMENTS = {
     "Валюты": {"Si": ("Валюта", "USD/RUB"), "Eu": ("Валюта", "EUR/RUB")},
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
-
-DEFAULT_COMM_OPTIONS_PCT = 0.05
-DEFAULT_COMM_OPTIONS_MIN = 20.0
-
-# ── HTTP-клиент ISS (встроен в utils, чтобы не было внешних модулей) ──
-@st.cache_resource(show_spinner=False)
-def _session() -> requests.Session:
-    s = requests.Session()
-    s.verify = False  # сертификаты Минцифры
-    s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
-    s.mount("https://", HTTPAdapter(
-        max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
-        pool_maxsize=8))
-    return s
-
-def iss_get(url, params=None, timeout=20):
-    for attempt in range(3):
-        try:
-            r = _session().get(url, params=params, timeout=timeout)
-            r.raise_for_status()
-            return r
-        except requests.exceptions.RequestException:
-            if attempt == 2:
-                return None
-            time.sleep(0.7 * (attempt + 1))
-    return None
-
-def iss_get_json(url, params=None, timeout=20):
-    r = iss_get(url, params=params, timeout=timeout)
-    if r is None:
-        return None
-    try:
-        return r.json()
-    except Exception:
-        return None
-
-# ── Резолвер кодов активов ──
-_OPTION_CALC_ASSETS = None
-_OPTION_CALC_ASSETS_TS = 0.0
-
-def _load_option_calc_assets():
-    global _OPTION_CALC_ASSETS, _OPTION_CALC_ASSETS_TS
-    now = time.time()
-    if _OPTION_CALC_ASSETS is not None and (now - _OPTION_CALC_ASSETS_TS) < 21600:
-        return _OPTION_CALC_ASSETS
-    data = iss_get_json(f"{API_BASE_URL}/assets", timeout=15)
-    if isinstance(data, list):
-        _OPTION_CALC_ASSETS = data
-        _OPTION_CALC_ASSETS_TS = now
-        return _OPTION_CALC_ASSETS or []
-    _OPTION_CALC_ASSETS = None
-    _OPTION_CALC_ASSETS_TS = 0.0
-    return []
-
-def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
-    ticker = (asset_input or "").strip().upper()
-    moex_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
-    if not ticker:
-        return ticker, moex_type
-    if asset_type_ui == "Индекс" and ticker == "RTSI":
-        ticker = "RTS"
-    if asset_type_ui == "Фьючерс":
-        alias = _SHARE_TO_FUTURE_ALIAS.get(ticker)
-        if alias:
-            ticker = alias
-    assets = _load_option_calc_assets()
-    if assets:
-        wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
-        supported = {(a.get("asset_code"), a.get("asset_type"), a.get("asset_subtype")) for a in assets}
-        for atype, sub in wanted:
-            if (ticker, atype, sub) in supported:
-                return ticker, atype
-        for atype, _sub in wanted:
-            for a in assets:
-                if a.get("asset_code") == ticker and a.get("asset_type") == atype:
-                    return ticker, atype
-    return ticker, moex_type
-
-def _asset_code_candidates(asset: str, asset_type_ui: str):
-    s_upper = (asset or "").strip().upper()
-    code, _ = resolve_option_calc_code(asset, asset_type_ui)
-    cands = [code] if code else []
-    if s_upper and s_upper not in cands:
-        cands.append(s_upper)
-    if asset_type_ui == "Фьючерс":
-        alias = _SHARE_TO_FUTURE_ALIAS.get(s_upper)
-        if alias and alias not in cands:
-            cands.append(alias)
-    return cands or [s_upper]
 
 # ── Форматы ──
 def parse_number(val) -> float | None:
@@ -254,34 +145,11 @@ def resolve_canonical_asset_code(user_input: str, asset_type_ui: str = None) -> 
                 return code
     return s_upper
 
-@st.cache_data(ttl=86400, show_spinner=False)
 def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
     if asset_type_ui == "Акция":
         return asset_code.upper()
     if asset_type_ui == "Индекс":
         return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
-    if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
-        url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
-        data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
-        if data is None:
-            return None
-        try:
-            cols = data["securities"]["columns"]
-            rows = data["securities"]["data"]
-            df = pd.DataFrame(rows, columns=cols)
-            if "ASSETCODE" not in df.columns:
-                return None
-            df = df[df["ASSETCODE"] == asset_code.upper()]
-            if df.empty:
-                return None
-            today_str = date.today().isoformat()
-            if "LASTTRADEDATE" in df.columns:
-                df_live = df[df["LASTTRADEDATE"] >= today_str]
-                df = df_live if not df_live.empty else df
-                df = df.dropna(subset=["LASTTRADEDATE"]).sort_values("LASTTRADEDATE")
-            return df.iloc[0]["SECID"] if not df.empty else None
-        except Exception:
-            return None
     return asset_code.upper()
 
 def expiry_marker(expiry_str: str) -> str:
