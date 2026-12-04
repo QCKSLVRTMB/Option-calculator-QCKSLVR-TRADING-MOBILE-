@@ -226,7 +226,6 @@ def render_position_tab(comm_pct, comm_min):
                 if _orig["Кол-во"] != _row["Кол-во"] or _orig["Цена"] != _row["Цена"]:
                     st.session_state.positions[_orig["_idx"]]["Кол-во"] = int(_row["Кол-во"])
                     st.session_state.positions[_orig["_idx"]]["Цена"] = float(_row["Цена"])
-                    st.session_state.positions[_orig["_idx"]]["Направление"] = _side_from_qty(int(_row["Кол-во"]))
                     _apply_changes = True
                 if bool(_row["☑"]):
                     _to_remove.append(_orig["_idx"])
@@ -326,7 +325,6 @@ def render_position_tab(comm_pct, comm_min):
             # 🔧 ИСПРАВЛЕНИЕ: используем np.linspace без np.unique
             S_arr = np.linspace(s_min, s_max, 400)
 
-            # 🔧 ИСПРАВЛЕНИЕ: правильные имена аргументов
             def _calc_comm_pos(premium, instr_type="Опцион"):
                 return calc_commission(premium, pct=comm_pct, min_comm=comm_min)
 
