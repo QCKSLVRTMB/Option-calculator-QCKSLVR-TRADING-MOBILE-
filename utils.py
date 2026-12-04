@@ -1,5 +1,4 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff, Black-Scholes
-
+# utils.py — утилиты, форматы, зоны A/B, payoff
 from __future__ import annotations
 import math
 import re
@@ -9,26 +8,19 @@ from datetime import datetime, date, timedelta
 import numpy as np
 import pandas as pd
 
+from http_client import iss_get_json
+
 # ── Константы ──
 ASSET_TYPE_MAP = {
     "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
     "Товар": "commodity", "Индекс": "index",
 }
-_SHARE_TO_FUTURE_ALIAS = {
-    "GAZP": "GAZR", "SBER": "SBRF", "SBERP": "SBPR",
-    "MTSS": "MTSI", "SNGS": "SNGR", "SNGSP": "SNGP", "TRNFP": "TRNF",
-}
-_UI_TO_ASSET_TYPES = {
-    "Акция":   [("share",     None)],
-    "Фьючерс": [("futures",   None)],
-    "Индекс":  [("index",     None), ("futures", "index")],
-    "Валюта":  [("currency",  None), ("futures", "currency")],
-    "Товар":   [("commodity", None), ("futures", "commodity")],
-}
 
-DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
-ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+DEFAULT_COMM_OPTIONS_PCT = 0.05
+DEFAULT_COMM_OPTIONS_MIN = 20.0
+
 BELL = "🔔"
+ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
@@ -62,10 +54,7 @@ MOEX_INSTRUMENTS = {
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
 
-DEFAULT_COMM_PCT = 0.05
-DEFAULT_COMM_MIN = 20.0
-
-# ── Числа и форматы ──
+# ── Форматы ──
 def parse_number(val) -> float | None:
     if val is None:
         return None
@@ -166,7 +155,6 @@ def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
     if asset_type_ui == "Индекс":
         return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
     if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
-        from data_loaders import iss_get_json
         url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
         data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
         if data is None:
@@ -223,7 +211,7 @@ def _side_internal(side_ui: str) -> str:
 def _new_position_id() -> str:
     return uuid.uuid4().hex[:8]
 
-# ── Зоны A/B для ОПЦИОНОВ ──
+# ── Зоны A/B ──
 def zone_bands(a: float, b: float) -> tuple[float, float]:
     p1 = a + (b - a) / 3.0
     p2 = a + 2.0 * (b - a) / 3.0
@@ -378,12 +366,12 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
     return be
 
 # ── Комиссии ──
-def calc_commission(premium, pct=DEFAULT_COMM_PCT, min_comm=DEFAULT_COMM_MIN):
+def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN):
     if premium is None or premium <= 0:
         return 0.0
     return max((pct / 100.0) * premium, min_comm)
 
-# ── Сводка по активам ──
+# ── Сводка ──
 def build_summary(tmap: dict, prices: dict) -> list[dict]:
     out = []
     for t, setups in tmap.items():
