@@ -1,4 +1,4 @@
-# ui_components.py — UI компоненты (сайдбар, сводка)
+# ui_components.py — UI компоненты (сайдбар, сводка) с BULL/BEAR
 
 import streamlit as st
 from utils import (fmt_px, fmt_n, fmt_clock, BELL, ZONE_EMOJI,
@@ -90,7 +90,7 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
                 label = f"{dir_label} {fmt_px(s['a'], dec)}"
                 if acols[i].button(label, key=f"apply_ab_{ticker}_{i}", use_container_width=True):
                     st.session_state["_pending_setup"] = {"a": s.get("a"), "b": s.get("b"),
-                                                          "dir": s.get("dir"), "level": s.get("level")}
+                                                          "dir": s.get("dir"), "level": s.get("buy_level") if s.get("dir") == "BULL" else s.get("sell_level")}
                     st.rerun()
         point_a = st.number_input("Точка A", value=None, step=0.01, format="%.2f",
                                   placeholder="Точка A", key="point_a_input")
@@ -104,7 +104,7 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
             lvl = None
             for s in setups:
                 if s.get("dir") == ("BULL" if point_a < point_b else "BEAR"):
-                    lvl = s.get("level")
+                    lvl = s.get("buy_level") if s.get("dir") == "BULL" else s.get("sell_level")
                     break
             dir_label = "BULL" if point_a < point_b else "BEAR"
             lvl_state = level_state(cur_price, {"level": lvl, "a": point_a, "dir": dir_label})
