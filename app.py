@@ -1,5 +1,4 @@
-# app.py — Калькулятор опционов QCKSLVR TRADING (главный файл)
-
+# app.py — Калькулятор опционов QCKSLVR TRADING (точка входа)
 import streamlit as st
 from styles import APP_CSS
 from utils import (fmt_px, fmt_n, build_summary, level_state, resolve_canonical_asset_code,
@@ -38,15 +37,14 @@ if "cache_cleared_v1" not in st.session_state:
 
 # Загрузка данных
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
-commission_book, commission_meta = load_option_commissions()
+option_comm_book, option_comm_meta = load_option_commissions()
 
-# Разрешение тарифа опционов
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
-    tariff_name_raw, commission_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
+    tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
 
 level_cells = sum(1 for ss in sheet_map.values() for s in ss if s.get("buy_level") is not None)
 
-# ── ОБЩИЕ ПОЛЯ ТИКЕРА И КАТЕГОРИИ (для всех вкладок) ──
+# ── ОБЩИЕ ПОЛЯ ТИКЕРА И КАТЕГОРИИ ──
 st.markdown("**📊 Выбор актива**")
 _pc1, _pc2 = st.columns([3, 2])
 with _pc1:
@@ -59,7 +57,6 @@ with _pc2:
     _asset_type_ui = st.selectbox("Категория", _cat_opts, index=_cat_idx,
                                   key="global_category_select")
 
-# Сохраняем в session_state для всех вкладок
 st.session_state["global_ticker"] = resolve_canonical_asset_code(_raw_asset, _asset_type_ui)
 st.session_state["global_category"] = _asset_type_ui
 
@@ -92,12 +89,10 @@ def find_alert_levels(ticker: str, category: str = None):
                 setups = [s]
                 break
     s = setups[0]
-    # Используем buy_level и sell_level вместо level
     buy = s.get("buy_level")
     sell = s.get("sell_level")
     return {"buy": buy, "sell": sell, "found": buy is not None and sell is not None}
 
-# Цены тикеров
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_prices(tmap: dict) -> dict:
     prices = {}
@@ -118,7 +113,6 @@ prices = _load_prices(sheet_map)
 summary_all = build_summary(sheet_map, prices)
 hot_count = sum(1 for x in summary_all if x["state"] == "reached")
 
-# Сайдбар
 deposit, risk_pct, margin_util, point_a, point_b = render_sidebar(
     st.session_state.get("deposit_input", sheet_deposit), sheet_deposit,
     st.session_state.get("risk_pct_input", 1.0),
@@ -127,9 +121,8 @@ deposit, risk_pct, margin_util, point_a, point_b = render_sidebar(
     comm_pct_opt, comm_min_opt, comm_pct_opt,
     summary_all, hot_count, sheet_map.get(st.session_state.get("global_ticker", "").upper(), []),
     st.session_state.get("global_ticker", "").upper(), 2,
-    prices, sheet_meta, commission_meta, time.time())
+    prices, sheet_meta, option_comm_meta, time.time())
 
-# Отложенное применение сетапа
 _pending = st.session_state.pop("_pending_setup", None)
 if _pending:
     if _pending.get("a") is not None:
@@ -137,7 +130,6 @@ if _pending:
     if _pending.get("b") is not None:
         st.session_state["point_b_input"] = float(_pending["b"])
 
-# Отрисовка вкладок
 with tab_calc:
     render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
                     comm_pct_opt, comm_min_opt)
