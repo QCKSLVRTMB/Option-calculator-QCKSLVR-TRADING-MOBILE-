@@ -30,7 +30,7 @@ def render_alerts_tab():
                               key="alerts_view_mode_radio")
         st.session_state.alerts_view_mode = _view_mode
 
-    # Источник — Google Sheets
+    # Источник — Google Sheets (Зигзаг уже отфильтрован в load_sheet_data)
     deposit, tmap, meta, tariff = load_sheet_data()
     if meta.get("error"):
         st.warning(f"⚠ {meta['error']}")
@@ -163,4 +163,50 @@ def render_alerts_tab():
                                     background:{'#0a8f3c' if _r['buy_active'] else '#e6e9ec'};
                                     color:{'#ffffff' if _r['buy_active'] else '#5a6b78'};
                                     letter-spacing:.05em;">
-                            {'✓' if _r['buy
+                            {'✓' if _r['buy_active'] else '·'} ПОКУПКА
+                        </div>
+                        <div style="flex:1; text-align:center; padding:5px;
+                                    border-radius:6px; font-size:.78rem; font-weight:700;
+                                    background:{'#0a8f3c' if _r['sell_active'] else '#e6e9ec'};
+                                    color:{'#ffffff' if _r['sell_active'] else '#5a6b78'};
+                                    letter-spacing:.05em;">
+                            {'✓' if _r['sell_active'] else '·'} ПРОДАЖА
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+        else:
+            _tbl_rows = []
+            for _r in _rows_out:
+                _tbl_rows.append({
+                    "Тикер": _r["ticker"], "Кат.": _r["category"],
+                    "Напр.": "🟩" if _r.get("dir")=="BULL" else "🟥" if _r.get("dir")=="BEAR" else "—",
+                    "Движ.": _r.get("move", ""),
+                    "Покупка": _r["lvl_buy"], "ΔП%": _r["buy_dev_pct"],
+                    "Продажа": _r["lvl_sell"], "ΔПр%": _r["sell_dev_pct"],
+                    "Цена": _r["market_price"], "✓П": _r["buy_active"],
+                    "✓Пр": _r["sell_active"],
+                })
+            _df_out = pd.DataFrame(_tbl_rows)
+            def _style_alert_row(_row):
+                _styles = []
+                for _col in _row.index:
+                    _style = ""
+                    if _col in ("✓П", "✓Пр"):
+                        if _row[_col] is True:
+                            _style = "background-color:#0a8f3c;color:#ffffff;font-weight:700;"
+                    elif _col == "ΔП%" and _row[_col] is not None:
+                        _style = "color:#00a651;font-weight:700;" if _row[_col] <= 0 else "color:#d32f2f;"
+                    elif _col == "ΔПр%" and _row[_col] is not None:
+                        _style = "color:#00a651;font-weight:700;" if _row[_col] >= 0 else "color:#d32f2f;"
+                    _styles.append(_style)
+                return _styles
+            st.dataframe(
+                _df_out.style.apply(_style_alert_row, axis=1).format({
+                    "Покупка": "{:,.2f}", "Продажа": "{:,.2f}", "ΔП%": "{:+.2f}%",
+                    "ΔПр%": "{:+.2f}%", "Цена": "{:,.2f}",
+                    "✓П": lambda v: "✓" if v else "·", "✓Пр": lambda v: "✓" if v else "·",
+                }, na_rep="—"),
+                use_container_width=True, hide_index=True,
+                height=min(120 + 30 * len(_df_out), 480))
+    _render_alerts_live()
