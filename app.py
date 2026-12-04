@@ -45,22 +45,23 @@ option_comm_book, option_comm_meta = load_option_commissions()
 comm_pct_fut, comm_min_fut, resolved_tariff_fut, tariff_found_fut = resolve_commission(
     tariff_name_raw, commission_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
 
-# Разрешение тарифа опционов (используем тот же тариф_name_raw)
+# Разрешение тарифа опционов (используем тот же tariff_name_raw)
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
     tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
 
-level_cells = sum(1 for ss in sheet_map.values() for s in ss if s.get("level") is not None)
+level_cells = sum(1 for ss in sheet_map.values() for s in ss if s.get("buy_level") is not None)
 
 # ── ОБЩИЕ ПОЛЯ ТИКЕРА И КАТЕГОРИИ (для всех вкладок) ──
+# 🔧 Дефолт: Si (фьючерс USD/RUB) — гарантированно есть опционы
 st.markdown("**📊 Выбор актива**")
 _pc1, _pc2 = st.columns([3, 2])
 with _pc1:
     _raw_asset = st.text_input(
-        "Тикер", value=st.session_state.get("global_ticker", "SBER"),
-        key="global_ticker_input", placeholder="SBER, GAZP…").strip()
+        "Тикер", value=st.session_state.get("global_ticker", "Si"),
+        key="global_ticker_input", placeholder="Si, RTS, GAZR…").strip()
 with _pc2:
     _cat_opts = ["Акция", "Фьючерс", "Валюта", "Товар", "Индекс"]
-    _cat_idx = _cat_opts.index(st.session_state.get("global_category", "Акция")) if st.session_state.get("global_category") in _cat_opts else 0
+    _cat_idx = _cat_opts.index(st.session_state.get("global_category", "Фьючерс")) if st.session_state.get("global_category") in _cat_opts else 1
     _asset_type_ui = st.selectbox("Категория", _cat_opts, index=_cat_idx,
                                   key="global_category_select")
 
@@ -97,12 +98,10 @@ def find_alert_levels(ticker: str, category: str = None):
                 setups = [s]
                 break
     s = setups[0]
-    a, b, d = s.get("a"), s.get("b"), s.get("dir")
-    if d == "BULL":
-        return {"buy": a, "sell": b, "found": a is not None and b is not None}
-    if d == "BEAR":
-        return {"buy": b, "sell": a, "found": a is not None and b is not None}
-    return {"buy": a, "sell": b, "found": a is not None and b is not None}
+    # 🔑 Используем buy_level и sell_level вместо level
+    buy = s.get("buy_level")
+    sell = s.get("sell_level")
+    return {"buy": buy, "sell": sell, "found": buy is not None and sell is not None}
 
 # Цены тикеров
 @st.cache_data(ttl=30, show_spinner=False)
