@@ -1,5 +1,4 @@
-# data_loaders.py — MOEX ISS + Google Sheets с умным резолвером кодов
-
+# data_loaders.py — MOEX ISS + Google Sheets
 from __future__ import annotations
 import re
 import time
@@ -9,16 +8,17 @@ from urllib.parse import quote
 import pandas as pd
 import requests
 import streamlit as st
-import urllib3
-from requests.adapters import HTTPAdapter, Retry
 
-from utils import (parse_number, normalize_move, _norm, ASSET_TYPE_MAP,
-                   _SHARE_TO_FUTURE_ALIAS, _UI_TO_ASSET_TYPES,
-                   _asset_code_candidates, resolve_option_calc_code)
+from http_client import iss_get, iss_get_json
+from resolvers import (
+    resolve_option_calc_code, _asset_code_candidates,
+    ASSET_TYPE_MAP, API_BASE_URL
+)
+from utils import (
+    parse_number, normalize_move, _norm, _get_engine_market,
+    remove_weekend_bars
+)
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-API_BASE_URL = "https://iss.moex.com/iss/apps/option-calc/v1"
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=csv"
 COMMISSIONS_OPT_URL = (
@@ -26,93 +26,7 @@ COMMISSIONS_OPT_URL = (
     f"?tqx=out:csv&sheet={quote('Комиссии опционов')}"
 )
 
-# ── HTTP-сессия ──
-@st.cache_resource(show_spinner=False)
-def _session() -> requests.Session:
-    s = requests.Session()
-    s.verify = False
-    s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
-    s.mount("https://", HTTPAdapter(
-        max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
-        pool_maxsize=8))
-    return s
-
-def iss_get(url, params=None, timeout=20):
-    for attempt in range(3):
-        try:
-            r = _session().get(url, params=params, timeout=timeout)
-            r.raise_for_status()
-            return r
-        except requests.exceptions.RequestException:
-            if attempt == 2:
-                return None
-            time.sleep(0.7 * (attempt + 1))
-    return None
-
-def iss_get_json(url, params=None, timeout=20):
-    r = iss_get(url, params=params, timeout=timeout)
-    if r is None:
-        return None
-    try:
-        return r.json()
-    except Exception:
-        return None
-
-# ── Умный резолвер кодов ──
-_OPTION_CALC_ASSETS = None
-_OPTION_CALC_ASSETS_TS = 0.0
-
-def _load_option_calc_assets():
-    global _OPTION_CALC_ASSETS, _OPTION_CALC_ASSETS_TS
-    now = time.time()
-    if _OPTION_CALC_ASSETS is not None and (now - _OPTION_CALC_ASSETS_TS) < 21600:
-        return _OPTION_CALC_ASSETS
-    data = iss_get_json(f"{API_BASE_URL}/assets", timeout=15)
-    if isinstance(data, list):
-        _OPTION_CALC_ASSETS = data
-        _OPTION_CALC_ASSETS_TS = now
-        return _OPTION_CALC_ASSETS or []
-    _OPTION_CALC_ASSETS = None
-    _OPTION_CALC_ASSETS_TS = 0.0
-    return []
-
-def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
-    ticker = (asset_input or "").strip().upper()
-    moex_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
-    if not ticker:
-        return ticker, moex_type
-    if asset_type_ui == "Индекс" and ticker == "RTSI":
-        ticker = "RTS"
-    if asset_type_ui == "Фьючерс":
-        alias = _SHARE_TO_FUTURE_ALIAS.get(ticker)
-        if alias:
-            ticker = alias
-    assets = _load_option_calc_assets()
-    if assets:
-        wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
-        supported = {(a.get("asset_code"), a.get("asset_type"), a.get("asset_subtype")) for a in assets}
-        for atype, sub in wanted:
-            if (ticker, atype, sub) in supported:
-                return ticker, atype
-        for atype, _sub in wanted:
-            for a in assets:
-                if a.get("asset_code") == ticker and a.get("asset_type") == atype:
-                    return ticker, atype
-    return ticker, moex_type
-
-def _asset_code_candidates(asset: str, asset_type_ui: str):
-    s_upper = (asset or "").strip().upper()
-    code, _ = resolve_option_calc_code(asset, asset_type_ui)
-    cands = [code] if code else []
-    if s_upper and s_upper not in cands:
-        cands.append(s_upper)
-    if asset_type_ui == "Фьючерс":
-        alias = _SHARE_TO_FUTURE_ALIAS.get(s_upper)
-        if alias and alias not in cands:
-            cands.append(alias)
-    return cands or [s_upper]
-
-# ── Google Sheets: основной лист ──
+# ── Google Sheets ──
 @st.cache_data(ttl=900, show_spinner=False)
 def load_sheet_data() -> tuple[float, dict, dict, str]:
     deposit = 100_000.0
@@ -191,7 +105,6 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     meta["ok"] = True
     return deposit, tmap, meta, tariff_name
 
-# ── Google Sheets: комиссии опционов ──
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_option_commissions() -> tuple[dict, dict]:
     book: dict[str, dict] = {}
@@ -407,7 +320,7 @@ def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     df = df.dropna(subset=["begin", "open", "high", "low", "close"])
     df = df[df["begin"] >= pd.Timestamp("2000-01-01")]
     df = df[(df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)]
-    df = df[df["begin"].dt.dayofweek < 5]  # Удаление выходных
+    df = df[df["begin"].dt.dayofweek < 5]
     return df.sort_values("begin").reset_index(drop=True)
 
 @st.cache_data(ttl=10, show_spinner=False)
