@@ -1,4 +1,4 @@
-# data_loaders.py — MOEX ISS + Google Sheets (источник из "11")
+# data_loaders.py — MOEX ISS + Google Sheets
 
 from __future__ import annotations
 import re
@@ -20,9 +20,10 @@ API_BASE_URL = "https://iss.moex.com/iss/apps/option-calc/v1"
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=csv"
 COMMISSIONS_URL = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq"
-                   f"?tqx=out:csv&sheet={quote('Комиссии опционов')}")
+                   f"?tqx=out:csv&sheet={quote('Комиссии')}")
+COMMISSIONS_OPT_URL = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq"
+                       f"?tqx=out:csv&sheet={quote('Комиссии опционов')}")
 
-# ── HTTP-сессия (SSL отключён — сертификаты Минцифры) ──
 @st.cache_resource(show_spinner=False)
 def _session() -> requests.Session:
     s = requests.Session()
@@ -56,17 +57,11 @@ def iss_get_json(url, params=None, timeout=20):
     except Exception:
         return None
 
-# ── GOOGLE SHEETS: основной лист (оповещения) ──
 def _norm(s) -> str:
     return re.sub(r"\s+", " ", str(s or "").strip().lower())
 
 @st.cache_data(ttl=900, show_spinner=False)
 def load_sheet_data() -> tuple[float, dict, dict, str]:
-    """
-    Источник — Google Sheets из "11".
-    Для опционов: используются столбцы Тикер, Категория, A, B, Уровень, Движение.
-    Строки с движением «Зигзаг» ИГНОРИРУЮТСЯ.
-    """
     deposit = 100_000.0
     tmap: dict[str, list[dict]] = {}
     meta = {"ok": False, "error": None, "rows": 0, "ts": time.time(),
@@ -135,9 +130,10 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
         # 🔑 Игнор «Зигзаг» для опционов
         if move == "Зигзаг":
             continue
+        # Для опционов: BULL если A<B, BEAR если A>B
         d = None
         if a is not None and b is not None and a != b:
-            d = "LONG" if a < b else "SHORT"
+            d = "BULL" if a < b else "BEAR"
         setup = {"category": cat, "a": a, "b": b, "level": lvl,
                  "dir": d, "move": move}
         bucket = tmap.setdefault(t, [])
@@ -147,13 +143,55 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     meta["ok"] = True
     return deposit, tmap, meta, tariff_name
 
-# ── GOOGLE SHEETS: лист «Комиссии опционов» ──
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_option_commissions() -> tuple[dict, dict]:
+def load_commissions() -> tuple[dict, dict]:
+    """Загрузка тарифов фьючерсов."""
     book: dict[str, dict] = {}
     meta = {"ok": False, "error": None, "ts": time.time()}
     try:
         raw = pd.read_csv(COMMISSIONS_URL, header=0, dtype=str,
+                          keep_default_na=False, encoding="utf-8-sig")
+    except Exception as e:
+        meta["error"] = f"{type(e).__name__}: {e}"
+        return book, meta
+    if raw.empty or raw.shape[1] < 3:
+        meta["error"] = "лист «Комиссии» пуст или < 3 колонок"
+        return book, meta
+    cols = [str(c).strip().lower() for c in raw.columns]
+    def find_col(*variants):
+        for v in variants:
+            for i, c in enumerate(cols):
+                if v in c:
+                    return i
+        return None
+    c_name = find_col("название", "тариф", "name") or 0
+    c_broker = find_col("брокер", "broker") or 1
+    c_pct = find_col("комиссия", "%", "pct", "rate")
+    c_min = find_col("мин", "min")
+    if c_pct is None:
+        c_pct = 2 if raw.shape[1] > 2 else None
+    if c_min is None and raw.shape[1] > 3:
+        c_min = 3
+    for _, row in raw.iterrows():
+        name = str(row.iloc[c_name]).strip()
+        if not name or name.lower() in {"nan", "none", ""}:
+            continue
+        broker = str(row.iloc[c_broker]).strip() if c_broker is not None else ""
+        pct = parse_number(row.iloc[c_pct]) if c_pct is not None else None
+        mn = parse_number(row.iloc[c_min]) if c_min is not None else None
+        if pct is None:
+            continue
+        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 0.0}
+    meta["ok"] = True
+    return book, meta
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_option_commissions() -> tuple[dict, dict]:
+    """Загрузка тарифов опционов."""
+    book: dict[str, dict] = {}
+    meta = {"ok": False, "error": None, "ts": time.time()}
+    try:
+        raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str,
                           keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"
@@ -170,33 +208,36 @@ def load_option_commissions() -> tuple[dict, dict]:
         return None
     c_name = find_col("название", "тариф", "name") or 0
     c_broker = find_col("брокер", "broker") or 1
-    c_pct_buy = find_col("покуп", "buy")
-    c_min_buy = find_col("мин", "min")
-    c_pct_sell = find_col("продаж", "sell")
-    if c_pct_buy is None:
-        c_pct_buy = 2 if raw.shape[1] > 2 else None
-    if c_min_buy is None and raw.shape[1] > 3:
-        c_min_buy = 3
-    if c_pct_sell is None and raw.shape[1] > 4:
-        c_pct_sell = 4
+    c_pct = find_col("комиссия", "%", "pct", "rate", "прем")
+    c_min = find_col("мин", "min")
+    if c_pct is None:
+        c_pct = 2 if raw.shape[1] > 2 else None
+    if c_min is None and raw.shape[1] > 3:
+        c_min = 3
     for _, row in raw.iterrows():
         name = str(row.iloc[c_name]).strip()
         if not name or name.lower() in {"nan", "none", ""}:
             continue
         broker = str(row.iloc[c_broker]).strip() if c_broker is not None else ""
-        pct_buy = parse_number(row.iloc[c_pct_buy]) if c_pct_buy is not None else None
-        min_buy = parse_number(row.iloc[c_min_buy]) if c_min_buy is not None else None
-        pct_sell = parse_number(row.iloc[c_pct_sell]) if c_pct_sell is not None else None
-        if pct_buy is None:
+        pct = parse_number(row.iloc[c_pct]) if c_pct is not None else None
+        mn = parse_number(row.iloc[c_min]) if c_min is not None else None
+        if pct is None:
             continue
-        book[name] = {
-            "broker": broker,
-            "pct_buy": pct_buy,
-            "min_buy": min_buy if min_buy is not None else 20.0,
-            "pct_sell": pct_sell if pct_sell is not None else pct_buy,
-        }
+        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 20.0}
     meta["ok"] = True
     return book, meta
+
+def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float) -> tuple[float, float, str, bool]:
+    if not tariff_name:
+        return default_pct, default_min, "", False
+    if tariff_name in book:
+        rec = book[tariff_name]
+        return rec["pct"], rec["min"], tariff_name, True
+    key = tariff_name.lower()
+    for name, rec in book.items():
+        if name.lower() == key:
+            return rec["pct"], rec["min"], name, True
+    return default_pct, default_min, tariff_name, False
 
 # ── Опционные серии / доска ──
 def get_asset_code_and_type(asset_input: str, asset_type_ui: str):
@@ -391,7 +432,7 @@ def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     df = df[df["begin"] >= pd.Timestamp("2000-01-01")]
     df = df[(df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)]
     df = df.sort_values("begin").reset_index(drop=True)
-    return remove_weekend_bars(df)   # 🔑 выходные убраны
+    return remove_weekend_bars(df)
 
 @st.cache_data(ttl=10, show_spinner=False)
 def get_last_close_price(secid: str, engine: str, market: str):
@@ -448,7 +489,6 @@ def _get_engine_market_cached(asset_type_ui: str):
         return "stock", "index"
     return "stock", "shares"
 
-# ── Resolve secid БА ──
 @st.cache_data(ttl=86400, show_spinner=False)
 def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
     if asset_type_ui == "Акция":
@@ -480,7 +520,6 @@ def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
             return None
     return asset_code.upper()
 
-# ── Информация БА ──
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_futures_info_iss(secid: str):
     if not secid:
@@ -594,7 +633,6 @@ def fetch_futures_contracts_list(asset_code: str):
     except Exception:
         return []
 
-# ── Дивиденды (Smart-Lab) ──
 @st.cache_data(ttl=21600, show_spinner=False)
 def fetch_dividends_smartlab() -> pd.DataFrame:
     url = "https://smart-lab.ru/dividends/index/order_by_ticker/desc/"
@@ -657,7 +695,6 @@ def get_dividend_yield_for_ticker(ticker: str, expiry_str: str):
         return None, None, None
     return div / price, float(price), row["record_date"]
 
-# ── Безрисковая ставка (G-кривая ОФЗ) ──
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_g_curve_params():
     url = "https://iss.moex.com/iss/engines/stock/zcyc/securities.json"
@@ -698,8 +735,6 @@ def g_curve_yield(t_years: float, p: dict):
     if rate_pct < 0.5 or rate_pct > 50:
         rate_pct = raw / 100.0 if raw > 100 else raw
     return rate_pct
-
-import math
 
 def get_risk_free_rate_for_expiry(expiry_str: str, current_str: str = None):
     params = fetch_g_curve_params()
