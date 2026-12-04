@@ -1,4 +1,4 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff
+# utils.py — утилиты, форматы, зоны A/B, payoff (БЕЗ импорта http_client)
 from __future__ import annotations
 import math
 import re
@@ -7,8 +7,6 @@ from datetime import datetime, date, timedelta
 
 import numpy as np
 import pandas as pd
-
-from http_client import iss_get_json  # ← разрыв цикла
 
 # ── Константы ──
 ASSET_TYPE_MAP = {
@@ -21,6 +19,7 @@ DEFAULT_COMM_OPTIONS_MIN = 20.0
 
 BELL = "🔔"
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
@@ -148,35 +147,6 @@ def resolve_canonical_asset_code(user_input: str, asset_type_ui: str = None) -> 
             if code.upper() == s_upper:
                 return code
     return s_upper
-
-def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
-    if asset_type_ui == "Акция":
-        return asset_code.upper()
-    if asset_type_ui == "Индекс":
-        return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
-    if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
-        url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
-        data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
-        if data is None:
-            return None
-        try:
-            cols = data["securities"]["columns"]
-            rows = data["securities"]["data"]
-            df = pd.DataFrame(rows, columns=cols)
-            if "ASSETCODE" not in df.columns:
-                return None
-            df = df[df["ASSETCODE"] == asset_code.upper()]
-            if df.empty:
-                return None
-            today_str = date.today().isoformat()
-            if "LASTTRADEDATE" in df.columns:
-                df_live = df[df["LASTTRADEDATE"] >= today_str]
-                df = df_live if not df_live.empty else df
-                df = df.dropna(subset=["LASTTRADEDATE"]).sort_values("LASTTRADEDATE")
-            return df.iloc[0]["SECID"] if not df.empty else None
-        except Exception:
-            return None
-    return asset_code.upper()
 
 def expiry_marker(expiry_str: str) -> str:
     try:
