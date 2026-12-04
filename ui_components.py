@@ -1,5 +1,4 @@
 # ui_components.py — UI компоненты (лестница, карточки, сайдбар)
-
 import streamlit as st
 from utils import (fmt_px, fmt_n, fmt_clock, BELL, ZONE_EMOJI,
                    level_state, determine_zone, zone_ladder_html,
@@ -163,7 +162,7 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
             acols = st.columns(min(3, len(setups)), gap="small")
             for i, s in enumerate(setups[:3]):
                 dir_label = "🟩 BULL" if s.get("dir") == "BULL" else "🟥 BEAR"
-                label = f"{dir_label} {fmt_px(s["a"], dec)}"
+                label = f"{dir_label} {fmt_px(s['a'], dec)}"
                 if acols[i].button(label, key=f"apply_ab_{ticker}_{i}", use_container_width=True):
                     st.session_state["_pending_setup"] = {"a": s.get("a"), "b": s.get("b")}
                     st.rerun()
@@ -183,5 +182,5 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
             f'<div class="meta-note">котировки {fmt_clock(fut_ts)} · {sheet_note} · {comm_note}</div>',
             unsafe_allow_html=True)
         if sheet_meta.get("error"):
-            st.caption(f"Таблица: {sheet_meta["error"]}")
+            st.caption(f"Таблица: {sheet_meta['error']}")
     return deposit, risk_pct, margin_util, point_a, point_b
