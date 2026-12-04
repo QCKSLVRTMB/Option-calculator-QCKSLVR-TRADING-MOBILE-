@@ -1,4 +1,4 @@
-# tabs/calc_tab.py — Вкладка «Калькулятор» (index.html + инъекция данных)
+# tabs/calc_tab.py — Вкладка «Калькулятор»
 
 import hashlib
 import json
@@ -9,17 +9,18 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from data_loaders import (fetch_optionseries, fetch_optionboard,
-                          get_last_close_price,
-                          get_risk_free_rate_for_expiry,
+                          get_last_close_price, get_risk_free_rate_for_expiry,
                           get_dividend_yield_for_ticker)
-from utils import (resolve_canonical_asset_code, format_series_label,
-                   _get_engine_market)
+from utils import format_series_label, _get_engine_market
 
 
-def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid):
+def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
+                    comm_pct, comm_min):
+    # Используем глобальные значения тикера и категории
+    _asset_canon = st.session_state.get("global_ticker", "SBER")
+    _asset_type_ui = st.session_state.get("global_category", "Акция")
+
     for _k, _v in (
-        ("calc_asset_ticker", "SBER"),
-        ("calc_asset_category", "Акция"),
         ("calc_series_list", []),
         ("calc_selected_series", ""),
         ("calc_selected_expiry", ""),
@@ -29,42 +30,20 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
             st.session_state[_k] = _v
 
     _alert_assets = get_alert_assets_list()
-    with st.expander("📊 Актив и опционная серия", expanded=False):
+    with st.expander("📊 Актив из оповещений", expanded=False):
         if _alert_assets:
             _opts = ["— выберите из оповещений —"] + [
                 f"{it['ticker']} · {it['category']}" for it in _alert_assets]
-            _sel_label = st.selectbox("Актив из оповещений", _opts, index=0, key="calc_asset_select")
+            _sel_label = st.selectbox("Актив", _opts, index=0, key="calc_asset_select")
             if _sel_label and not _sel_label.startswith("—"):
                 _parts = _sel_label.split(" · ", 1)
                 if len(_parts) == 2:
-                    _tk_sel, _cat_sel = _parts
-                    if (st.session_state.calc_asset_ticker != _tk_sel
-                            or st.session_state.calc_asset_category != _cat_sel):
-                        st.session_state.calc_asset_ticker = _tk_sel
-                        st.session_state.calc_asset_category = _cat_sel
-                        st.session_state.calc_series_list = []
-                        st.session_state.calc_autoloaded_for = (None, None)
+                    st.session_state["global_ticker"] = _parts[0]
+                    st.session_state["global_category"] = _parts[1]
+                    st.session_state.calc_series_list = []
+                    st.session_state.calc_autoloaded_for = (None, None)
         else:
             st.caption("⚠ Лист оповещений не загружен.")
-
-    _pc1, _pc2 = st.columns([3, 2])
-    with _pc1:
-        _raw_asset = st.text_input("Тикер", value=st.session_state.calc_asset_ticker,
-                                   key="calc_asset_input", placeholder="SBER, GAZP…").strip()
-    with _pc2:
-        _cat_opts = ["Акция", "Фьючерс", "Валюта", "Товар", "Индекс"]
-        _cat_idx = (_cat_opts.index(st.session_state.calc_asset_category)
-                    if st.session_state.calc_asset_category in _cat_opts else 0)
-        _asset_type_ui = st.selectbox("Категория", _cat_opts, index=_cat_idx,
-                                      key="calc_asset_type_select")
-
-    _asset_canon = resolve_canonical_asset_code(_raw_asset, _asset_type_ui)
-    if (_asset_canon != st.session_state.calc_asset_ticker
-            or _asset_type_ui != st.session_state.calc_asset_category):
-        st.session_state.calc_asset_ticker = _asset_canon
-        st.session_state.calc_asset_category = _asset_type_ui
-        st.session_state.calc_series_list = []
-        st.session_state.calc_autoloaded_for = (None, None)
 
     _loaded_for = st.session_state.get("calc_autoloaded_for", (None, None))
     if _asset_canon and (_asset_canon, _asset_type_ui) != _loaded_for:
@@ -92,8 +71,8 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
         st.markdown(
             f"<div style='background:#E3E9FE;border-radius:8px;padding:5px 9px;"
             f"font-size:.75rem;color:#1E3A8A;margin-bottom:5px;font-family:var(--mono);'>"
-            f"📊 <b>{_asset_canon}</b>: покупка = <b>{fmt_px_safe(_levels['buy'])}₽</b> · "
-            f"продажа = <b>{fmt_px_safe(_levels['sell'])}₽</b></div>",
+            f"📊 <b>{_asset_canon}</b>: A = <b>{fmt_px_safe(_levels['buy'])}</b> · "
+            f"B = <b>{fmt_px_safe(_levels['sell'])}</b></div>",
             unsafe_allow_html=True)
 
     _board_calc = None
@@ -171,7 +150,6 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
             if _close_price is not None:
                 _inject["market_price"] = _close_price
                 st.session_state["_current_market_price"] = _close_price
-                st.session_state.setdefault("prices_map", {})[_asset_canon] = _close_price
     except Exception:
         pass
 
@@ -187,7 +165,7 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
 
     placeholder_pattern = r"/\*\s*__INJECT_PLACEHOLDER__\s*\*/\s*\{\s*\}"
     if not re.search(placeholder_pattern, calc_html):
-        st.warning("⚠ В index.html не найден плейсхолдер `/*__INJECT_PLACEHOLDER__*/{}`.")
+        st.warning("⚠ В index.html не найден плейсхолдер.")
         return
 
     _inject_json = json.dumps(_inject, ensure_ascii=False, default=str, sort_keys=True)
