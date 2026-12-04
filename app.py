@@ -1918,18 +1918,134 @@ def _render_position_tab():
                             use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
                             
                     submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
-                    if submitted:
+if submitted:
+                        # --- Фьючерс ---
                         if instrument_type == "Фьючерс":
                             _und_secid = _futures_secid_form or asset_now
                             _fut_info = fetch_futures_info_iss(_und_secid) or {}
                             _last_price = _fut_info.get("last")
                             _fut_exp = _fut_info.get("expiration") or expiry_now_form
-                            final_price = float(price_input) if price_input > 0 else (float(_last_price) if _last_price else 0.0)
+                            final_price = float(price_input) if price_input > 0 else (
+                                float(_last_price) if _last_price else 0.0
+                            )
                             if final_price > 0:
                                 signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                                _pos = {"_id": _new_position_id(), "Конструкция": "Без названия", "Тип инструмента": "Фьючерс", "Опцион": "БА", "Направление": side, "Страйк": None, "Эксп.": _fut_exp, "Тикер": _und_secid, "Кол-во": signed_qty, "Цена": float(final_price), "Теор.цена": float(_last_price) if _last_price else float(final_price), "Дельта": None, "Гамма": None, "Вега": None, "Тета": None, "Ро": None, "visible": True}
+                                _pos = {
+                                    "_id": _new_position_id(),
+                                    "Конструкция": "Без названия",
+                                    "Тип инструмента": "Фьючерс",
+                                    "Опцион": "БА",
+                                    "Направление": side,
+                                    "Страйк": None,
+                                    "Эксп.": _fut_exp,
+                                    "Тикер": _und_secid,
+                                    "Кол-во": signed_qty,
+                                    "Цена": float(final_price),
+                                    "Теор.цена": float(_last_price) if _last_price else float(final_price),
+                                    "Дельта": None, "Гамма": None,
+                                    "Вега": None, "Тета": None, "Ро": None,
+                                    "visible": True,
+                                }
                                 _pos = apply_parity_delta(_pos)
                                 st.session_state.positions.append(_pos)
                                 st.rerun()
-                            else: st.error("Не удалось определить цену фьючерса.")
+                            else:
+                                st.error("Не удалось определить цену фьючерса.")
+                        
+                        # --- Акция / Индекс ---
                         elif instrument_type in ("Акция", "Индекс"):
+                            _und_secid = resolve_underlying_secid(asset_now, asset_type_ui_now)
+                            _ba_info = fetch_ba_iss_info(_und_secid, asset_type_ui_now) or {}
+                            _last_price = _ba_info.get("last")
+                            final_price = float(price_input) if price_input > 0 else (
+                                float(_last_price) if _last_price else 0.0
+                            )
+                            if final_price > 0:
+                                signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
+                                _pos = {
+                                    "_id": _new_position_id(),
+                                    "Конструкция": "Без названия",
+                                    "Тип инструмента": instrument_type,
+                                    "Опцион": "БА",
+                                    "Направление": side,
+                                    "Страйк": None,
+                                    "Эксп.": "—",
+                                    "Тикер": _und_secid or '—',
+                                    "Кол-во": signed_qty,
+                                    "Цена": float(final_price),
+                                    "Теор.цена": float(_last_price) if _last_price else float(final_price),
+                                    "Дельта": None, "Гамма": None,
+                                    "Вега": None, "Тета": None, "Ро": None,
+                                    "visible": True,
+                                }
+                                _pos = apply_parity_delta(_pos)
+                                st.session_state.positions.append(_pos)
+                                st.rerun()
+                            else:
+                                st.error("Не удалось определить цену БА.")
+                        
+                        # --- Опцион ---
+                        else:
+                            if chosen_strike is None:
+                                st.error("Укажите страйк.")
+                            else:
+                                _sel_series_code = chosen_series_code or _series_now
+                                if _sel_series_code != _series_now:
+                                    try:
+                                        _board_sel = fetch_optionboard(asset_now, asset_type_ui_now, _sel_series_code)
+                                        _calls_sel = _board_sel.get('call') or []
+                                        _puts_sel = _board_sel.get('put') or []
+                                        _c_map_sel = {c['strike']: c for c in _calls_sel if c.get('strike') is not None}
+                                        _p_map_sel = {p['strike']: p for p in _puts_sel if p.get('strike') is not None}
+                                    except Exception:
+                                        _c_map_sel = c_map
+                                        _p_map_sel = p_map
+                                else:
+                                    _c_map_sel = c_map
+                                    _p_map_sel = p_map
+                                
+                                ref = _c_map_sel.get(chosen_strike, {}) if opt_type == "Call" else _p_map_sel.get(chosen_strike, {})
+                                final_pos_price = None
+                                _src_label = ""
+                                
+                                if use_auto_price:
+                                    _auto_p_sel = _get_board_price(chosen_strike, opt_type, side, _c_map_sel, _p_map_sel)
+                                    if _auto_p_sel > 0:
+                                        final_pos_price = float(_auto_p_sel)
+                                        _src_label = " (из доски)"
+                                
+                                if final_pos_price is None and price_input > 0:
+                                    final_pos_price = float(price_input)
+                                    _src_label = " (ручная)"
+                                
+                                if final_pos_price is None or final_pos_price <= 0:
+                                    st.error("Укажите цену > 0.")
+                                else:
+                                    signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
+                                    st.session_state.positions.append({
+                                        "_id": _new_position_id(),
+                                        "Конструкция": "Без названия",
+                                        "Тип инструмента": "Опцион",
+                                        "Опцион": opt_type,
+                                        "Направление": side,
+                                        "Страйк": chosen_strike,
+                                        "Эксп.": expiry_now_form,
+                                        "Тикер": ref.get('secid', '—'),
+                                        "Кол-во": signed_qty,
+                                        "Цена": float(final_pos_price),
+                                        "Теор.цена": float(ref.get('theorprice') or 0),
+                                        "Дельта": ref.get('delta'),
+                                        "Гамма": ref.get('gamma'),
+                                        "Вега": ref.get('vega'),
+                                        "Тета": ref.get('theta'),
+                                        "Ро": ref.get('rho'),
+                                        "visible": True,
+                                        "_vol": float(ref.get('volatility') or 20.0),
+                                        "_r": float(st.session_state.get("_calc_riskfree", 0.0) or 0.0),
+                                        "_q": float(st.session_state.get("_calc_dividend", 0.0) or 0.0),
+                                        "_series_code": _sel_series_code,
+                                        "_asset": asset_now,
+                                        "_atype": asset_type_ui_now,
+                                    })
+                                    st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f}₽{_src_label}")
+                                    st.rerun()
