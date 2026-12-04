@@ -1,6 +1,10 @@
-# styles.py — CSS стили (перенесены из калькулятора фьючерсов "11")
+# styles.py — CSS стили (ОБЯЗАТЕЛЬНО в <style> тегах!)
 
 APP_CSS = """
+<style>
+/* Скрыть "Skip to main content" */
+a[href="#main-content"], .skip-link, [data-testid="stSidebarContent"] ~ div:first-child { display: none !important; }
+
 :root{
 --ink:#0B1220; --ink2:#16233A; --muted:#5A6577; --warm:#6B6459;
 --paper:#F2F5FA; --surface:#FFFFFF; --surface2:#E9EEF6; --line:#D3DCEA;
@@ -18,14 +22,6 @@ html, body { scroll-padding-top: 1.5rem; }
 #MainMenu,footer{visibility:hidden;}
 header[data-testid="stHeader"]{display:none;}
 
-/* ── Заголовок ── */
-.app-title{display:flex;align-items:center;justify-content:space-between;gap:10px;background:linear-gradient(104deg,var(--ink) 0%,var(--ink2) 46%,#22357A 100%);color:#fff;border-radius:10px;padding:8px 12px;margin-bottom:9px;box-shadow:0 6px 18px -10px rgba(11,18,32,.75);}
-.app-title-main{flex:1;min-width:0;}
-.app-title h1{font-size:.95rem;font-weight:700;margin:0;letter-spacing:.2px;}
-.app-title .sub{font-size:.63rem;color:#9FB2D8;font-family:var(--mono);letter-spacing:.4px;}
-.app-title .pulse{font-size:.63rem;font-family:var(--mono);background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.20);border-radius:999px;padding:2px 8px;color:#DCE6FF;white-space:nowrap;flex-shrink:0;}
-.app-title .pulse b{color:#FFD27A;}
-
 /* ── Вкладки ── */
 div[data-testid="stTabs"] > div:first-child{overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:none;gap:1px;padding-bottom:1px;}
 div[data-testid="stTabs"] > div:first-child::-webkit-scrollbar{display:none;}
@@ -35,7 +31,7 @@ div[data-testid="stTabs"] button[role="tab"]{padding:4px 6px!important;font-size
 div[data-testid="stHorizontalBlock"]{gap:.25rem!important;}
 div[data-testid="stTextInput"] input,div[data-testid="stNumberInput"] input,div[data-testid="stSelectbox"] div[data-baseweb="select"]>div,div[data-testid="stDateInput"] input{font-size:14px!important;min-height:30px!important;padding:2px 6px!important;}
 div[data-testid="stNumberInput"] button{min-height:30px!important;padding:0 4px!important;}
-div[data-testid="stButton"]>button,div[data-testid="stDownloadButton"]>button,div[data-testid="stFormSubmitButton"]>button,div[data-testid="stPopover"]>button{min-height:30px!important;font-size:.75rem!important;padding:2px 8px!important;border-radius:8px;font-weight:600;transition:transform .1s ease,border-color .1s ease;}
+div[data-testid="stButton"]>button,div[data-testid="stDownloadButton"]>button,div[data-testid="stFormSubmitButton"]>button,div[data-testid="stPopover"]>button{min-height:30px!important;font-size:.75rem!important;padding:2px 8px!important;border-radius:8px;font-weight:600;}
 div[data-testid="stMetric"]>div{padding:3px 5px!important;}
 div[data-testid="stMetricValue"]{font-size:.9rem!important;}
 div[data-testid="stMetricLabel"]{font-size:.62rem!important;}
@@ -50,7 +46,7 @@ div[data-testid="stDataEditor"] td input,div[data-testid="stDataEditor"] [role="
 [data-testid="stForm"]{border:1px solid var(--line)!important;border-radius:10px!important;padding:6px 8px!important;}
 [data-testid="stForm"] label{font-size:.68rem!important;margin-bottom:1px!important;}
 
-/* ── Сайдбар (как в "11") ── */
+/* ── Сайдбар ── */
 section[data-testid="stSidebar"]{background:linear-gradient(180deg,#FFFFFF 0%,#F5F8FD 100%);border-right:1px solid var(--line);}
 section[data-testid="stSidebar"] h2{font-size:.86rem!important;font-weight:700;color:var(--ink);margin:.2rem 0 .1rem!important;padding:0!important;}
 section[data-testid="stSidebar"] h2::before{content:"";display:inline-block;width:3px;height:12px;background:linear-gradient(180deg,var(--info),var(--long));border-radius:2px;margin-right:7px;vertical-align:-1px;}
@@ -138,7 +134,7 @@ section[data-testid="stSidebar"] hr{margin:.55rem 0;border-color:var(--line);}
 .sum-empty{font-size:.68rem;color:var(--muted);padding:6px 4px;font-family:var(--mono);}
 .meta-note{font-family:var(--mono);font-size:.6rem;color:var(--warm);margin-top:4px;}
 
-/* ── Радио-переключатели ── */
+/* ── Радио-переключатели Call/Put ── */
 .stRadio div[role="radiogroup"]{gap:8px;}
 .stRadio div[role="radiogroup"]>label{border-radius:8px;padding:6px 18px!important;font-weight:700;letter-spacing:.4px;transition:transform .12s ease,box-shadow .12s ease;}
 .stRadio div[role="radiogroup"]>label:has(input[value="Call"]){background:var(--long-soft);border:2px solid var(--long);color:var(--long-deep);}
@@ -177,4 +173,5 @@ div[data-testid="stCheckbox"] label p{font-size:.68rem!important;}
 .app-title .sub{font-size:.5rem;}
 .app-title .pulse{font-size:.52rem;padding:1px 6px;}
 }
+</style>
 """
