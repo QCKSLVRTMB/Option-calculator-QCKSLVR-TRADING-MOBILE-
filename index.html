@@ -4,310 +4,110 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <style>
-  * {
-    box-sizing: border-box;
-    font-family: 'Segoe UI','Inter',system-ui,sans-serif;
-    -webkit-tap-highlight-color: transparent;
+  /* ── Палитра из "11" ── */
+  :root{
+    --ink:#0B1220; --ink2:#16233A; --muted:#5A6577; --warm:#6B6459;
+    --paper:#F2F5FA; --surface:#FFFFFF; --surface2:#E9EEF6; --line:#D3DCEA;
+    --long:#0E9F6E; --long-deep:#046C4E; --long-soft:#E1F5EE;
+    --short:#E02424; --short-deep:#B01B1B; --short-soft:#FDE7E7;
+    --warn:#C2740A; --warn-soft:#FDF1D8;
+    --info:#1D4ED8; --info-soft:#E3E9FE;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
   }
-  html, body {
-    overscroll-behavior: contain;
-    touch-action: manipulation;
-    overflow-x: hidden;
-  }
-  body {
-    background: #eef2f5;
-    margin: 0;
-    padding: 6px;
-    font-size: 13px;
-    color: #1a3b4f;
-  }
+  * { box-sizing: border-box; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+      -webkit-tap-highlight-color: transparent; }
+  html, body { overscroll-behavior: contain; touch-action: manipulation; overflow-x: hidden; }
+  body { background: var(--paper); margin: 0; padding: 6px; font-size: 13px; color: var(--ink); }
   .container { max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: clamp(.95rem, 4.5vw, 1.15rem); font-weight: 700; margin: 0 0 .15rem; line-height: 1.22; color: var(--ink); }
+  .sub { color: var(--muted); margin-bottom: 8px; border-left: 3px solid var(--info);
+         padding-left: 8px; font-size: .63rem; font-family: var(--mono); letter-spacing: .4px; }
 
-  h1 {
-    font-size: clamp(1rem, 4.5vw, 1.25rem);
-    font-weight: 600;
-    margin: 0 0 .15rem;
-    line-height: 1.22;
-  }
-  .sub {
-    color: #4a6f8a;
-    margin-bottom: 8px;
-    border-left: 3px solid #2c7da0;
-    padding-left: 8px;
-    font-size: .72rem;
-  }
+  .market-panel { background: var(--surface); border-radius: 12px; padding: 8px 12px;
+                  margin-bottom: 8px; border: 1px solid var(--line); display: flex;
+                  align-items: center; gap: 10px; }
+  .market-panel .label { font-size: .58rem; font-weight: 700; color: var(--ink2);
+                         text-transform: uppercase; letter-spacing: .04em; }
+  .market-panel .value { font-size: clamp(1rem, 4vw, 1.25rem); font-weight: 800;
+                         color: var(--info); line-height: 1.1; font-family: var(--mono); }
+  .market-panel .source { font-size: .6rem; color: var(--muted); margin-left: auto;
+                          text-align: right; max-width: 45%; }
 
-  /* ============ Рыночная цена БА ============ */
-  .market-panel {
-    background: white;
-    border-radius: 12px;
-    padding: 8px 12px;
-    margin-bottom: 8px;
-    border: 1px solid #e2edf4;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .market-panel .label {
-    font-size: .6rem;
-    font-weight: 700;
-    color: #2c506d;
-    text-transform: uppercase;
-    letter-spacing: .04em;
-  }
-  .market-panel .value {
-    font-size: clamp(1rem, 4vw, 1.25rem);
-    font-weight: 800;
-    color: #1e5a7a;
-    line-height: 1.1;
-  }
-  .market-panel .source {
-    font-size: .6rem;
-    color: #7f9bb3;
-    margin-left: auto;
-    text-align: right;
-    max-width: 45%;
-  }
-
-  /* ============ Панель модели ============ */
-  .model-panel {
-    background: white;
-    border-radius: 12px;
-    padding: 8px 12px;
-    margin-bottom: 8px;
-    border: 1px solid #e2edf4;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
+  .model-panel { background: var(--surface); border-radius: 12px; padding: 8px 12px;
+                 margin-bottom: 8px; border: 1px solid var(--line); display: flex;
+                 flex-direction: column; gap: 6px; }
   .model-panel label { margin: 0; font-size: .65rem; }
   .model-panel select { max-width: 100%; }
-  .model-hint {
-    font-size: .62rem;
-    color: #5f7f9e;
-    font-style: italic;
-  }
+  .model-hint { font-size: .62rem; color: var(--muted); font-style: italic; }
 
-  /* ============ Двухколоночная сетка (1 колонка на мобильном) ============ */
-  .two-columns {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 8px;
-    margin-bottom: 8px;
-    align-items: start;
-  }
-  @media (min-width: 720px) {
-    .two-columns { grid-template-columns: 1fr 1fr; gap: 12px; }
-  }
+  .two-columns { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 8px; align-items: start; }
+  @media (min-width: 720px) { .two-columns { grid-template-columns: 1fr 1fr; gap: 12px; } }
 
-  /* ============ Панель-спойлер ============ */
-  .panel {
-    background: white;
-    border-radius: 12px;
-    box-shadow: 0 4px 12px -6px rgba(0,0,0,.10);
-    overflow: hidden;
-    list-style: none;
-  }
+  .panel { background: var(--surface); border-radius: 12px; box-shadow: 0 4px 12px -6px rgba(11,18,32,.10);
+           overflow: hidden; list-style: none; border: 1px solid var(--line); }
   .panel > summary { list-style: none; }
   .panel > summary::-webkit-details-marker { display: none; }
   .panel > summary::marker { display: none; }
-
-  .panel-header {
-    color: white;
-    padding: 9px 12px;
-    font-size: .78rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: .04em;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    transition: filter .15s;
-  }
+  .panel-header { color: white; padding: 9px 12px; font-size: .78rem; font-weight: 700;
+                  text-transform: uppercase; letter-spacing: .04em; display: flex;
+                  justify-content: space-between; align-items: center; cursor: pointer;
+                  user-select: none; -webkit-user-select: none; transition: filter .15s; }
   .panel-header:active { filter: brightness(0.92); }
-  .panel-buy .panel-header { background: #9c00ff; }
-  .panel-sell .panel-header { background: #fb92f0; }
-
-  .panel-header .chevron {
-    display: inline-block;
-    font-size: 1rem;
-    line-height: 1;
-    transform: rotate(180deg);
-    transition: transform .2s ease;
-    opacity: 0.95;
-    margin-left: 8px;
-  }
+  .panel-buy .panel-header { background: linear-gradient(100deg,var(--long),#12B981); }
+  .panel-sell .panel-header { background: linear-gradient(100deg,var(--short),#F05252); }
+  .panel-header .chevron { display: inline-block; font-size: 1rem; line-height: 1;
+                           transform: rotate(180deg); transition: transform .2s ease;
+                           opacity: 0.95; margin-left: 8px; }
   .panel:not([open]) .panel-header .chevron { transform: rotate(0deg); }
   .panel:not([open]) .panel-body { display: none; }
-
   .panel-body { padding: 8px 10px; }
 
-  /* ============ Формы ============ */
-  .form-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    margin-bottom: 6px;
-  }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
   .form-row.single { grid-template-columns: 1fr; }
-  @media (max-width: 380px) {
-    .form-row { grid-template-columns: 1fr; }
-  }
+  @media (max-width: 380px) { .form-row { grid-template-columns: 1fr; } }
   .form-group { min-width: 0; }
-
-  label {
-    font-size: .58rem;
-    text-transform: uppercase;
-    font-weight: 700;
-    color: #2c506d;
-    margin-bottom: 2px;
-    display: block;
-    letter-spacing: .02em;
-  }
-
-  input, select, button {
-    width: 100%;
-    padding: 6px 8px;
-    border-radius: 8px;
-    border: 1px solid #cfdfe9;
-    background: #fff;
-    font-size: 16px;
-    min-height: 36px;
-    -webkit-appearance: none;
-    appearance: none;
-  }
-  select {
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><path d='M1 3l4 4 4-4' stroke='%234a6f8a' stroke-width='1.5' fill='none'/></svg>");
-    background-repeat: no-repeat;
-    background-position: right 8px center;
-    padding-right: 22px;
-  }
-  button {
-    background: #1e5a7a;
-    color: white;
-    font-weight: 600;
-    border: none;
-    cursor: pointer;
-    font-size: 14px;
-    min-height: 36px;
-    transition: background .15s;
-  }
-  button:active { background: #0f425c; }
-  button:hover { background: #0f425c; }
-  .btn-secondary {
-    background: #eef2f7;
-    color: #1f3e54;
-    border: 1px solid #cbdde8;
-  }
-  .btn-secondary:active,
-  .btn-secondary:hover { background: #dbe7f0; }
-
-  input.input-error {
-    color: #d32f2f !important;
-    border-color: #d32f2f !important;
-    background: #fdecec !important;
-  }
-  .validation-msg {
-    color: #d32f2f;
-    font-size: .65rem;
-    margin: -3px 0 5px 0;
-    display: none;
-  }
+  label { font-size: .58rem; text-transform: uppercase; font-weight: 700; color: var(--ink2);
+          margin-bottom: 2px; display: block; letter-spacing: .02em; }
+  input, select, button { width: 100%; padding: 6px 8px; border-radius: 8px;
+                          border: 1px solid var(--line); background: var(--surface);
+                          font-size: 16px; min-height: 36px; -webkit-appearance: none; appearance: none; }
+  select { background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><path d='M1 3l4 4 4-4' stroke='%235A6577' stroke-width='1.5' fill='none'/></svg>");
+           background-repeat: no-repeat; background-position: right 8px center; padding-right: 22px; }
+  button { background: var(--info); color: white; font-weight: 600; border: none;
+           cursor: pointer; font-size: 14px; min-height: 36px; transition: background .15s; }
+  button:active, button:hover { background: #1E3A8A; }
+  .btn-secondary { background: var(--surface2); color: var(--ink2); border: 1px solid var(--line); }
+  .btn-secondary:active, .btn-secondary:hover { background: #D3DCEA; }
+  input.input-error { color: var(--short) !important; border-color: var(--short) !important; background: var(--short-soft) !important; }
+  .validation-msg { color: var(--short); font-size: .65rem; margin: -3px 0 5px 0; display: none; }
   .validation-msg.show { display: block; }
-  .expiry-source {
-    font-size: .6rem;
-    color: #2c7da0;
-    margin-top: 1px;
-    min-height: 10px;
-  }
-  .board-price-hint {
-    font-size: .68rem;
-    color: #1c5a7a;
-    margin-top: 3px;
-    font-weight: 700;
-    min-height: 12px;
-    font-family: Consolas, monospace;
-  }
+  .expiry-source { font-size: .6rem; color: var(--info); margin-top: 1px; min-height: 10px; }
+  .board-price-hint { font-size: .68rem; color: var(--info); margin-top: 3px; font-weight: 700;
+                      min-height: 12px; font-family: var(--mono); }
   #strikeBuy, #strikeSell { font-weight: 700; }
 
-  /* ============ Блок результата ============ */
-  .result-block {
-    margin-top: 6px;
-    border-radius: 10px;
-    padding: 8px 10px;
-    border: 1px solid #e2edf4;
-  }
-  .panel-buy .result-block { background: #f9f3ff; }
-  .panel-sell .result-block { background: #fff3fe; }
-  .price-value {
-    font-size: clamp(1.05rem, 4.5vw, 1.35rem);
-    font-weight: 700;
-    line-height: 1.12;
-  }
-  .panel-buy .price-value { color: #5c0099; }
-  .panel-sell .price-value { color: #a3139e; }
-  .breakeven {
-    margin-top: 4px;
-    font-size: .7rem;
-    color: #4a6f8a;
-    background: #eef6fb;
-    border-radius: 6px;
-    padding: 3px 7px;
-    display: inline-block;
-  }
-  .breakeven b { color: #1c5a7a; }
-  .greeks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 3px;
-    margin-top: 5px;
-  }
-  .greek {
-    background: white;
-    border-radius: 12px;
-    padding: 2px 6px;
-    border: 1px solid #dee9f0;
-    font-size: .68rem;
-    white-space: nowrap;
-  }
+  .result-block { margin-top: 6px; border-radius: 10px; padding: 8px 10px; border: 1px solid var(--line); }
+  .panel-buy .result-block { background: var(--long-soft); }
+  .panel-sell .result-block { background: var(--short-soft); }
+  .price-value { font-size: clamp(1.05rem, 4.5vw, 1.35rem); font-weight: 700; line-height: 1.12; font-family: var(--mono); }
+  .panel-buy .price-value { color: var(--long-deep); }
+  .panel-sell .price-value { color: var(--short-deep); }
+  .breakeven { margin-top: 4px; font-size: .7rem; color: var(--muted); background: var(--surface);
+               border-radius: 6px; padding: 3px 7px; display: inline-block; }
+  .breakeven b { color: var(--info); }
+  .greeks { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+  .greek { background: var(--surface); border-radius: 12px; padding: 2px 6px;
+           border: 1px solid var(--line); font-size: .68rem; white-space: nowrap; font-family: var(--mono); }
 
-  /* ============ Кнопки действий ============ */
-  .buttons-row {
-    display: flex;
-    justify-content: center;
-    margin-bottom: 8px;
-  }
+  .buttons-row { display: flex; justify-content: center; margin-bottom: 8px; }
   .buttons-row button { max-width: 220px; }
-
-  /* ============ Итоговая панель P&L ============ */
-  .spread-panel {
-    background: #f9fbfd;
-    border-radius: 12px;
-    padding: 10px 12px;
-    border: 1px solid #e2edf4;
-    margin-bottom: 8px;
-  }
-  .spread-panel .price-value { color: #1c5a7a; }
-  .badge {
-    background: #eef3fc;
-    border-radius: 16px;
-    padding: 2px 8px;
-    font-size: .65rem;
-    display: inline-block;
-    margin-top: 4px;
-    color: #1c5a7a;
-  }
-  .card-title {
-    font-size: .88rem;
-    font-weight: 600;
-    margin-bottom: 6px;
-    padding-bottom: 4px;
-    border-bottom: 2px solid #e6edf4;
-    color: #1a3b4f;
-  }
+  .spread-panel { background: var(--surface); border-radius: 12px; padding: 10px 12px;
+                  border: 1px solid var(--line); margin-bottom: 8px; }
+  .spread-panel .price-value { color: var(--info); }
+  .badge { background: var(--info-soft); border-radius: 16px; padding: 2px 8px; font-size: .65rem;
+           display: inline-block; margin-top: 4px; color: #1E3A8A; }
+  .card-title { font-size: .88rem; font-weight: 600; margin-bottom: 6px; padding-bottom: 4px;
+                border-bottom: 2px solid var(--surface2); color: var(--ink); }
 </style>
 </head>
 <body>
@@ -315,7 +115,6 @@
   <h1>Калькулятор опционов QCKSLVR TRADING</h1>
   <div class="sub">https://vk.ru/qckslvrtrading</div>
 
-  <!-- Рыночная цена БА -->
   <div id="marketPricePanel" class="market-panel" style="display:none;">
     <div>
       <div class="label">Рыночная цена БА (CLOSE D1)</div>
@@ -332,18 +131,12 @@
         <option value="binom">Биномиальная (американский)</option>
       </select>
     </div>
-    <div class="model-hint">
-      BS — для европейских; биномиальная — для американских.
-    </div>
+    <div class="model-hint">BS — для европейских; биномиальная — для американских.</div>
   </div>
 
   <div class="two-columns">
-    <!-- ============ ПОКУПКА ============ -->
     <details class="panel panel-buy" open>
-      <summary class="panel-header">
-        <span>Уровень покупок</span>
-        <span class="chevron">▾</span>
-      </summary>
+      <summary class="panel-header"><span>Уровень покупок</span><span class="chevron">▾</span></summary>
       <div class="panel-body">
         <div class="form-row">
           <div class="form-group"><label>Тип</label>
@@ -383,12 +176,8 @@
       </div>
     </details>
 
-    <!-- ============ ПРОДАЖА ============ -->
     <details class="panel panel-sell" open>
-      <summary class="panel-header">
-        <span>Уровень продаж</span>
-        <span class="chevron">▾</span>
-      </summary>
+      <summary class="panel-header"><span>Уровень продаж</span><span class="chevron">▾</span></summary>
       <div class="panel-body">
         <div class="form-row">
           <div class="form-group"><label>Тип</label>
@@ -441,15 +230,12 @@
 </div>
 
 <script>
-  // ============================================================
-  // INJECTION — данные приходят из Python как JSON
-  // ============================================================
   const __INJECT__ = /*__INJECT_PLACEHOLDER__*/{};
 
-  const COLOR_ATM = '#1e88e5';
-  const COLOR_ITM = '#2e7d32';
-  const COLOR_OTM = '#d32f2f';
-  const COLOR_NEUTRAL = '#333333';
+  const COLOR_ATM = '#1D4ED8';
+  const COLOR_ITM = '#0E9F6E';
+  const COLOR_OTM = '#E02424';
+  const COLOR_NEUTRAL = '#0B1220';
 
   function normCDF(x){
     const t=1/(1+0.2316419*Math.abs(x));
@@ -591,10 +377,7 @@
     const target  = targets[optType];
     if (target == null) return;
     const opt = Array.from(selEl.options).find(o => String(o.value) === String(target));
-    if (opt) {
-      selEl.value = String(target);
-      applySelectColor(selEl);
-    }
+    if (opt) { selEl.value = String(target); applySelectColor(selEl); }
   }
 
   function renderBoardPriceHint(suf) {
@@ -612,8 +395,7 @@
     const price   = prices[String(strike)];
     if (price == null) { hintEl.innerText = ''; return; }
     const side = suf === 'Buy' ? 'Buy' : 'Sell';
-    hintEl.innerText = 'Цена из доски: '
-      + _fmtBoardPrice(optType, side, strike, Number(price));
+    hintEl.innerText = 'Цена из доски: ' + _fmtBoardPrice(optType, side, strike, Number(price));
   }
 
   function validateDateField(fieldId, msgId) {
@@ -763,7 +545,6 @@
     }
   }
 
-  // ---- Обработчики ----
   ['optionTypeBuy','optionTypeSell','priceBuy','priceSell',
    'currentDateBuy','currentDateSell','expiryDateBuy','expiryDateSell',
    'riskFreeBuy','riskFreeSell','volatilityBuy','volatilitySell',
@@ -831,28 +612,20 @@
     updatePrices(); saveSettings(); syncToParent();
   });
 
-  // ============================================================
-  // ИНИЦИАЛИЗАЦИЯ
-  // ============================================================
   (function initAll(){
     const today = new Date().toISOString().slice(0,10);
     const defaultExp = new Date(Date.now()+30*86400000).toISOString().slice(0,10);
-
     document.getElementById('currentDateBuy').value = today;
     document.getElementById('currentDateSell').value = today;
     document.getElementById('expiryDateBuy').value = defaultExp;
     document.getElementById('expiryDateSell').value = defaultExp;
-
     loadSettings();
-
     const inj = __INJECT__ || {};
-
     if (Array.isArray(inj.strikes) && inj.strikes.length) {
       __strikeList = inj.strikes.slice();
       __centralStrike = (inj.central_strike != null) ? inj.central_strike : null;
       renderStrikes();
     }
-
     if (inj.expiry && /^\d{4}-\d{2}-\d{2}$/.test(inj.expiry)) {
       ['expiryDateBuy','expiryDateSell'].forEach(id => {
         const el = document.getElementById(id);
@@ -864,62 +637,34 @@
         if (el) el.innerText = srcTxt;
       });
     }
-
-    if (inj.rf_buy != null) {
-      document.getElementById('riskFreeBuy').value = Number(inj.rf_buy).toFixed(4);
-    }
-    if (inj.rf_sell != null) {
-      document.getElementById('riskFreeSell').value = Number(inj.rf_sell).toFixed(4);
-    }
-    if (inj.div_buy != null) {
-      document.getElementById('dividendBuy').value = (Number(inj.div_buy) * 100).toFixed(4);
-    }
-    if (inj.div_sell != null) {
-      document.getElementById('dividendSell').value = (Number(inj.div_sell) * 100).toFixed(4);
-    }
-    if (inj.vol_buy != null) {
-      document.getElementById('volatilityBuy').value = Number(inj.vol_buy).toFixed(2);
-    } else {
-      document.getElementById('volatilityBuy').value = '30';
-    }
-    if (inj.vol_sell != null) {
-      document.getElementById('volatilitySell').value = Number(inj.vol_sell).toFixed(2);
-    } else {
-      document.getElementById('volatilitySell').value = '30';
-    }
-
+    if (inj.rf_buy != null) document.getElementById('riskFreeBuy').value = Number(inj.rf_buy).toFixed(4);
+    if (inj.rf_sell != null) document.getElementById('riskFreeSell').value = Number(inj.rf_sell).toFixed(4);
+    if (inj.div_buy != null) document.getElementById('dividendBuy').value = (Number(inj.div_buy) * 100).toFixed(4);
+    if (inj.div_sell != null) document.getElementById('dividendSell').value = (Number(inj.div_sell) * 100).toFixed(4);
+    if (inj.vol_buy != null) document.getElementById('volatilityBuy').value = Number(inj.vol_buy).toFixed(2);
+    else document.getElementById('volatilityBuy').value = '30';
+    if (inj.vol_sell != null) document.getElementById('volatilitySell').value = Number(inj.vol_sell).toFixed(2);
+    else document.getElementById('volatilitySell').value = '30';
     if (inj.alert_targets) {
       const at = inj.alert_targets;
-      if (at.lvl_buy != null) {
-        document.getElementById('priceBuy').value = Number(at.lvl_buy).toFixed(2);
-      }
-      if (at.lvl_sell != null) {
-        document.getElementById('priceSell').value = Number(at.lvl_sell).toFixed(2);
-      }
+      if (at.lvl_buy != null) document.getElementById('priceBuy').value = Number(at.lvl_buy).toFixed(2);
+      if (at.lvl_sell != null) document.getElementById('priceSell').value = Number(at.lvl_sell).toFixed(2);
       applyAlertStrike('Buy');
       applyAlertStrike('Sell');
       renderBoardPriceHint('Buy');
       renderBoardPriceHint('Sell');
     } else if (inj.alerts) {
-      if (inj.alerts.buy != null) {
-        document.getElementById('priceBuy').value = Number(inj.alerts.buy).toFixed(2);
-      }
-      if (inj.alerts.sell != null) {
-        document.getElementById('priceSell').value = Number(inj.alerts.sell).toFixed(2);
-      }
+      if (inj.alerts.buy != null) document.getElementById('priceBuy').value = Number(inj.alerts.buy).toFixed(2);
+      if (inj.alerts.sell != null) document.getElementById('priceSell').value = Number(inj.alerts.sell).toFixed(2);
     }
-
     if (inj.market_price != null) {
       const _mp = Number(inj.market_price);
       document.getElementById('marketPrice').innerText = _mp.toFixed(2) + ' ₽';
-      document.getElementById('marketPriceSource').innerText =
-        'CLOSE D1 (MOEX ISS)';
+      document.getElementById('marketPriceSource').innerText = 'CLOSE D1 (MOEX ISS)';
       document.getElementById('marketPricePanel').style.display = 'flex';
     }
-
     document.getElementById('currentDateBuy').value = today;
     document.getElementById('currentDateSell').value = today;
-
     updatePrices();
     saveSettings();
     __initialized = true;
