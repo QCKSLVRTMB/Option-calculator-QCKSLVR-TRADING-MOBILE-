@@ -1,5 +1,4 @@
 # tabs/board_tab.py — Вкладка «Доска»
-
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
@@ -37,7 +36,6 @@ def push_strikes_to_calculator(strikes_iv: list, central_strike):
 
 
 def render_board_tab(find_alert_levels, fetch_series_overview):
-    # Используем глобальные значения
     _board_asset = st.session_state.get("global_ticker", "Si")
     _board_cat = st.session_state.get("global_category", "Фьючерс")
 
