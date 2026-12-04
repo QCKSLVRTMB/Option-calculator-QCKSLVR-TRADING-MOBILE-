@@ -8,7 +8,7 @@ from datetime import datetime, date, timedelta
 import numpy as np
 import pandas as pd
 
-from http_client import iss_get_json
+from http_client import iss_get_json  # ← разрыв цикла
 
 # ── Константы ──
 ASSET_TYPE_MAP = {
