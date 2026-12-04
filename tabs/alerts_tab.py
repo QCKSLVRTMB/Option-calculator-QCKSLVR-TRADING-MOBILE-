@@ -1,12 +1,11 @@
-# tabs/alerts_tab.py — Вкладка «Оповещения»: интерфейс как есть, источник — Google Sheets из "11"
+# tabs/alerts_tab.py — Вкладка «Оповещения»
 
 from datetime import datetime
 
 import pandas as pd
 import streamlit as st
 
-from data_loaders import (load_sheet_data, get_last_close_price,
-                          resolve_underlying_secid, fetch_last_price_from_iss)
+from data_loaders import load_sheet_data, get_last_close_price, resolve_underlying_secid, fetch_last_price_from_iss
 from utils import _get_engine_market, fmt_px
 
 def render_alerts_tab():
@@ -23,7 +22,6 @@ def render_alerts_tab():
                      key="alerts_manual_refresh"):
             st.cache_data.clear()
             st.session_state.alerts_loaded_at = None
-            st.session_state["_alert_levels_cache"] = {}
             st.rerun()
     with _ctrl2:
         _view_mode = st.radio("Вид", ["Карточки", "Таблица"],
@@ -32,7 +30,7 @@ def render_alerts_tab():
                               key="alerts_view_mode_radio")
         st.session_state.alerts_view_mode = _view_mode
 
-    # Источник — Google Sheets из "11" (Зигзаг уже отфильтрован в load_sheet_data)
+    # Источник — Google Sheets (Зигзаг уже отфильтрован в load_sheet_data)
     deposit, tmap, meta, tariff = load_sheet_data()
     if meta.get("error"):
         st.warning(f"⚠ {meta['error']}")
@@ -43,18 +41,18 @@ def render_alerts_tab():
             b = s.get("b")
             lvl = s.get("level")
             d = s.get("dir")
-            # Уровень покупок = A (LONG) или B (SHORT); продаж — наоборот
-            if d == "LONG":
+            # Для опционов: BULL → buy=A, sell=B; BEAR → buy=B, sell=A
+            if d == "BULL":
                 buy_lvl, sell_lvl = a, b
             else:
                 buy_lvl, sell_lvl = b, a
             rows.append({"Тикер БА": t, "Категория БА": s.get("category", ""),
                          "Уровень покупок": buy_lvl, "Уровень продаж": sell_lvl,
-                         "Уровень": lvl, "Движение": s.get("move", "")})
+                         "Уровень": lvl, "Движение": s.get("move", ""),
+                         "Направление": d})
     st.session_state.alerts_df = pd.DataFrame(rows) if rows else None
     st.session_state.alerts_loaded_at = datetime.now().strftime("%H:%M:%S")
-    st.caption(f"Источник: **Google Sheets** · {st.session_state.alerts_loaded_at} · "
-               f"«Зигзаг» исключён")
+    st.caption(f"Источник: **Google Sheets** · {st.session_state.alerts_loaded_at} · «Зигзаг» исключён")
 
     if st.session_state.alerts_df is None or st.session_state.alerts_df.empty:
         st.info("Нет данных.")
@@ -71,6 +69,9 @@ def render_alerts_tab():
             _category = str(_row["Категория БА"]).strip()
             _lvl_buy = float(_row["Уровень покупок"]) if pd.notna(_row["Уровень покупок"]) else None
             _lvl_sell = float(_row["Уровень продаж"]) if pd.notna(_row["Уровень продаж"]) else None
+            _move = str(_row.get("Движение", "")).strip() if "Движение" in _row else None
+            _dir = str(_row.get("Направление", "")).strip() if "Направление" in _row else None
+
             _last = None
             try:
                 _secid_alert = resolve_underlying_secid(_ticker.upper(), _category)
@@ -88,7 +89,7 @@ def render_alerts_tab():
                             _last = float(_info_fb["last"])
                 except Exception:
                     pass
-            if _last and _last > 0 and _lvl_buy and _lvl_sell:
+            if _last and _last > 0 and _lvl_buy is not None and _lvl_sell is not None:
                 _buy_dev = (_lvl_buy - _last) / _last * 100.0
                 _sell_dev = (_lvl_sell - _last) / _last * 100.0
                 _buy_active = _last <= _lvl_buy
@@ -99,7 +100,7 @@ def render_alerts_tab():
             _rows_out.append({"ticker": _ticker, "category": _category,
                               "lvl_buy": _lvl_buy, "lvl_sell": _lvl_sell,
                               "buy_dev_pct": _buy_dev, "sell_dev_pct": _sell_dev,
-                              "market_price": _last,
+                              "market_price": _last, "move": _move, "dir": _dir,
                               "buy_active": _buy_active, "sell_active": _sell_active})
         _n_total = len(_rows_out)
         _n_quotes = sum(1 for _r in _rows_out if _r["market_price"])
@@ -117,11 +118,66 @@ def render_alerts_tab():
         st.caption("🔄 30 сек · CLOSE D1")
         if st.session_state.alerts_view_mode == "Карточки":
             for _r in _rows_out:
-                st.markdown(_render_alert_card(_r), unsafe_allow_html=True)
+                _dir_html = f'<span style="font-size:.6rem;color:#5a6b78;">{"🟩 BULL" if _r.get("dir")=="BULL" else "🟥 BEAR" if _r.get("dir")=="BEAR" else ""}</span>'
+                _move_html = f'<span style="font-size:.6rem;color:#5a6b78;">{_r["move"]}</span>' if _r.get("move") else ""
+                st.markdown(f"""
+                <div style="border:1px solid #cfd6dc; border-radius:8px; padding:8px 10px;
+                            background:#ffffff; margin-bottom:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:baseline;">
+                        <div style="font-size:1.05rem; font-weight:700; color:#111; line-height:1.1;">
+                            {_r["ticker"]} {_dir_html} {_move_html}</div>
+                        <div style="font-size:.98rem; font-weight:700; color:#111;">
+                            {fmt_px(_r["market_price"], 2) if _r["market_price"] else "— ₽"}</div>
+                    </div>
+                    <div style="font-size:.62rem; color:#5a6b78; margin-top:2px;
+                                text-transform:uppercase; letter-spacing:.06em;">
+                        {_r["category"]}</div>
+                    <div style="display:flex; gap:5px; margin-top:8px;">
+                        <div style="flex:1; background:#f2f4f6; border:1px solid #d8dee3;
+                                    border-radius:6px; padding:6px 8px;">
+                            <div style="font-size:.55rem; color:#333; font-weight:700;
+                                        text-transform:uppercase; letter-spacing:.06em;">
+                                Покупка</div>
+                            <div style="font-size:.95rem; font-weight:700; color:#111;
+                                        line-height:1.2; margin-top:2px;">{fmt_px(_r["lvl_buy"], 2) if _r["lvl_buy"] else "—"}</div>
+                            <div style="font-size:.72rem; color:#333; margin-top:1px;">
+                                {f"{_r['buy_dev_pct']:+.2f} %" if _r["buy_dev_pct"] is not None else "—"}</div>
+                        </div>
+                        <div style="flex:1; background:#f2f4f6; border:1px solid #d8dee3;
+                                    border-radius:6px; padding:6px 8px;">
+                            <div style="font-size:.55rem; color:#333; font-weight:700;
+                                        text-transform:uppercase; letter-spacing:.06em;">
+                                Продажа</div>
+                            <div style="font-size:.95rem; font-weight:700; color:#111;
+                                        line-height:1.2; margin-top:2px;">{fmt_px(_r["lvl_sell"], 2) if _r["lvl_sell"] else "—"}</div>
+                            <div style="font-size:.72rem; color:#333; margin-top:1px;">
+                                {f"{_r['sell_dev_pct']:+.2f} %" if _r["sell_dev_pct"] is not None else "—"}</div>
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:5px; margin-top:7px;">
+                        <div style="flex:1; text-align:center; padding:5px;
+                                    border-radius:6px; font-size:.78rem; font-weight:700;
+                                    background:{'#0a8f3c' if _r['buy_active'] else '#e6e9ec'};
+                                    color:{'#ffffff' if _r['buy_active'] else '#5a6b78'};
+                                    letter-spacing:.05em;">
+                            {'✓' if _r['buy_active'] else '·'} ПОКУПКА
+                        </div>
+                        <div style="flex:1; text-align:center; padding:5px;
+                                    border-radius:6px; font-size:.78rem; font-weight:700;
+                                    background:{'#0a8f3c' if _r['sell_active'] else '#e6e9ec'};
+                                    color:{'#ffffff' if _r['sell_active'] else '#5a6b78'};
+                                    letter-spacing:.05em;">
+                            {'✓' if _r['sell_active'] else '·'} ПРОДАЖА
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
         else:
             _tbl_rows = []
             for _r in _rows_out:
                 _tbl_rows.append({"Тикер": _r["ticker"], "Кат.": _r["category"],
+                                  "Напр.": "🟩" if _r.get("dir")=="BULL" else "🟥" if _r.get("dir")=="BEAR" else "—",
+                                  "Движ.": _r.get("move", ""),
                                   "Покупка": _r["lvl_buy"], "ΔП%": _r["buy_dev_pct"],
                                   "Продажа": _r["lvl_sell"], "ΔПр%": _r["sell_dev_pct"],
                                   "Цена": _r["market_price"], "✓П": _r["buy_active"],
@@ -133,11 +189,11 @@ def render_alerts_tab():
                     _style = ""
                     if _col in ("✓П", "✓Пр"):
                         if _row[_col] is True:
-                            _style = "background-color:#0E9F6E;color:#ffffff;font-weight:700;"
+                            _style = "background-color:#0a8f3c;color:#ffffff;font-weight:700;"
                     elif _col == "ΔП%" and _row[_col] is not None:
-                        _style = "color:#046C4E;font-weight:700;" if _row[_col] <= 0 else "color:#B01B1B;"
+                        _style = "color:#00a651;font-weight:700;" if _row[_col] <= 0 else "color:#d32f2f;"
                     elif _col == "ΔПр%" and _row[_col] is not None:
-                        _style = "color:#046C4E;font-weight:700;" if _row[_col] >= 0 else "color:#B01B1B;"
+                        _style = "color:#00a651;font-weight:700;" if _row[_col] >= 0 else "color:#d32f2f;"
                     _styles.append(_style)
                 return _styles
             st.dataframe(
@@ -149,59 +205,3 @@ def render_alerts_tab():
                 use_container_width=True, hide_index=True,
                 height=min(120 + 30 * len(_df_out), 480))
     _render_alerts_live()
-
-
-def _render_alert_card(r: dict) -> str:
-    _ticker, _category, _last = r["ticker"], r["category"], r["market_price"]
-    _lvl_buy, _lvl_sell = r["lvl_buy"], r["lvl_sell"]
-    _buy_dev, _sell_dev = r["buy_dev_pct"], r["sell_dev_pct"]
-    _buy_active, _sell_active = r["buy_active"], r["sell_active"]
-    _price_str = f"{_last:,.2f} ₽" if _last else "— ₽"
-    _buy_dev_str = f"{_buy_dev:+.2f} %" if _buy_dev is not None else "—"
-    _sell_dev_str = f"{_sell_dev:+.2f} %" if _sell_dev is not None else "—"
-    _buy_bg = "#0E9F6E" if _buy_active else "#E9EEF6"
-    _buy_fg = "#ffffff" if _buy_active else "#5A6577"
-    _sell_bg = "#0E9F6E" if _sell_active else "#E9EEF6"
-    _sell_fg = "#ffffff" if _sell_active else "#5A6577"
-    _buy_mark = "✓" if _buy_active else "·"
-    _sell_mark = "✓" if _sell_active else "·"
-    _buy_txt = fmt_px(_lvl_buy, 2) if _lvl_buy is not None else "—"
-    _sell_txt = fmt_px(_lvl_sell, 2) if _lvl_sell is not None else "—"
-    return f"""
-<div style="border:1px solid #D3DCEA; border-radius:9px; padding:8px 10px;
-            background:#ffffff; margin-bottom:6px;">
-    <div style="display:flex; justify-content:space-between; align-items:baseline;">
-        <div style="font-size:1.05rem; font-weight:700; color:#0B1220; line-height:1.1;
-                    font-family:ui-monospace,Menlo,monospace;">{_ticker}</div>
-        <div style="font-size:.98rem; font-weight:700; color:#0B1220;
-                    font-family:ui-monospace,Menlo,monospace;">{_price_str}</div>
-    </div>
-    <div style="font-size:.62rem; color:#5A6577; margin-top:2px;
-                text-transform:uppercase; letter-spacing:.06em;">{_category}</div>
-    <div style="display:flex; gap:5px; margin-top:8px;">
-        <div style="flex:1; background:#F5F8FD; border:1px solid #D3DCEA;
-                    border-radius:6px; padding:6px 8px;">
-            <div style="font-size:.55rem; color:#333; font-weight:700;
-                        text-transform:uppercase; letter-spacing:.06em;">Покупка</div>
-            <div style="font-size:.95rem; font-weight:700; color:#0B1220;
-                        line-height:1.2; margin-top:2px;">{_buy_txt}</div>
-            <div style="font-size:.72rem; color:#333; margin-top:1px;">{_buy_dev_str}</div>
-        </div>
-        <div style="flex:1; background:#F5F8FD; border:1px solid #D3DCEA;
-                    border-radius:6px; padding:6px 8px;">
-            <div style="font-size:.55rem; color:#333; font-weight:700;
-                        text-transform:uppercase; letter-spacing:.06em;">Продажа</div>
-            <div style="font-size:.95rem; font-weight:700; color:#0B1220;
-                        line-height:1.2; margin-top:2px;">{_sell_txt}</div>
-            <div style="font-size:.72rem; color:#333; margin-top:1px;">{_sell_dev_str}</div>
-        </div>
-    </div>
-    <div style="display:flex; gap:5px; margin-top:7px;">
-        <div style="flex:1; text-align:center; padding:5px; border-radius:6px;
-                    font-size:.78rem; font-weight:700; background:{_buy_bg};
-                    color:{_buy_fg}; letter-spacing:.05em;">{_buy_mark} ПОКУПКА</div>
-        <div style="flex:1; text-align:center; padding:5px; border-radius:6px;
-                    font-size:.78rem; font-weight:700; background:{_sell_bg};
-                    color:{_sell_fg}; letter-spacing:.05em;">{_sell_mark} ПРОДАЖА</div>
-    </div>
-</div>"""
