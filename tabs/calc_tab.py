@@ -1,5 +1,4 @@
 # tabs/calc_tab.py — Вкладка «Калькулятор»
-
 import hashlib
 import json
 import re
@@ -16,7 +15,6 @@ from utils import format_series_label, _get_engine_market
 
 def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
                     comm_pct, comm_min):
-    # Используем глобальные значения тикера и категории
     _asset_canon = st.session_state.get("global_ticker", "Si")
     _asset_type_ui = st.session_state.get("global_category", "Фьючерс")
 
@@ -33,7 +31,7 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
     with st.expander("📊 Актив из оповещений", expanded=False):
         if _alert_assets:
             _opts = ["— выберите из оповещений —"] + [
-                f"{it["ticker"]} · {it["category"]}" for it in _alert_assets]
+                f"{it['ticker']} · {it['category']}" for it in _alert_assets]
             _sel_label = st.selectbox("Актив", _opts, index=0, key="calc_asset_select")
             if _sel_label and not _sel_label.startswith("—"):
                 _parts = _sel_label.split(" · ", 1)
@@ -69,10 +67,10 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
     _levels = find_alert_levels(_asset_canon, category=_asset_type_ui)
     if _levels["found"]:
         st.markdown(
-            f"<div style="background:#E3E9FE;border-radius:8px;padding:8px 12px;"
-            f"font-size:.85rem;color:#1E3A8A;margin-bottom:8px;font-family:var(--mono);">"
-            f"<b>📊 {_asset_canon}</b>: A = <b>{_levels["buy"]:.2f}</b> · "
-            f"B = <b>{_levels["sell"]:.2f}</b></div>",
+            f"<div style='background:#E3E9FE;border-radius:8px;padding:5px 9px;"
+            f"font-size:.75rem;color:#1E3A8A;margin-bottom:5px;font-family:var(--mono);'>"
+            f"📊 <b>{_asset_canon}</b>: A = <b>{_levels['buy']:.2f}</b> · "
+            f"B = <b>{_levels['sell']:.2f}</b></div>",
             unsafe_allow_html=True)
 
     _board_calc = None
@@ -87,14 +85,13 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
         "strikes": [], "central_strike": None,
         "expiry": st.session_state.calc_selected_expiry or "",
         "series_code": st.session_state.calc_selected_series or "",
-        "rf_buy": None, "rf_sell": None, "div_buy": None, "div_sell": None,
+        "rf_buy": 0.0, "rf_sell": 0.0, "div_buy": 0.0, "div_sell": 0.0,
         "vol_buy": 30.0, "vol_sell": 30.0,
         "alerts": {"ticker": _asset_canon,
                    "buy": _levels.get("buy") if _levels.get("found") else None,
                    "sell": _levels.get("sell") if _levels.get("found") else None},
         "alert_targets": None, "market_price": None,
     }
-
     if _board_calc is not None:
         try:
             _calls_inj = _board_calc.get('call') or []
