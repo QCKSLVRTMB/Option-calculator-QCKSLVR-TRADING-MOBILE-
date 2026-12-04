@@ -1,5 +1,6 @@
-# data_loaders.py — Google Sheets + MOEX ISS (всё из utils.py)
+# data_loaders.py — MOEX ISS + Google Sheets (импортирует всё из utils)
 from __future__ import annotations
+import re
 import time
 from datetime import datetime, date, timedelta
 from urllib.parse import quote
@@ -7,24 +8,25 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 
-# Реэкспорт из utils.py — чтобы tabs/*.py могли импортировать отсюда
 from utils import (
     iss_get, iss_get_json,
     parse_number, normalize_move, _norm, _get_engine_market,
-    resolve_underlying_secid, resolve_option_calc_code,
-    _asset_code_candidates, resolve_canonical_asset_code,
+    resolve_underlying_secid, resolve_option_calc_code, _asset_code_candidates,
     ASSET_TYPE_MAP, API_BASE_URL,
-    fmt_px, fmt_n, fmt_clock,
-    expiry_marker, format_series_label,
-    get_risk_free_rate_for_expiry, get_dividend_yield_for_ticker,
-    fetch_g_curve_params, fetch_dividends_smartlab,
-    calc_commission, compute_payoff, find_breakevens,
-    _bs_price_np, _months_between,
-    determine_zone, level_state, get_option_strategy,
-    zone_ladder_html, build_summary, sort_summary,
-    BELL, ZONE_EMOJI, DIR_EMOJI, ZONE_LABEL, MOVE_CLASSES,
-    DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN,
+    fmt_px, fmt_n,
 )
+
+# Реэкспорт для tabs/*.py
+__all__ = [
+    "load_sheet_data", "load_option_commissions", "resolve_commission",
+    "get_asset_code_and_type", "fetch_optionseries", "fetch_all_series_for_asset",
+    "fetch_series_info", "fetch_optionboard", "fetch_volatility_graph",
+    "fetch_series_overview", "fetch_bars", "get_last_close_price",
+    "fetch_last_price_from_iss", "fetch_futures_contracts_list",
+    "fetch_futures_info_iss", "fetch_stock_info_iss", "fetch_index_info_iss",
+    "fetch_ba_iss_info", "resolve_underlying_secid",
+    "get_risk_free_rate_for_expiry", "get_dividend_yield_for_ticker",
+]
 
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=csv"
@@ -33,9 +35,7 @@ COMMISSIONS_OPT_URL = (
     f"?tqx=out:csv&sheet={quote('Комиссии опционов')}"
 )
 
-# ══════════════════════════════════════════════════════════════════
-# GOOGLE SHEETS: основной лист (оповещения)
-# ══════════════════════════════════════════════════════════════════
+# ── Google Sheets: основной лист ──
 @st.cache_data(ttl=900, show_spinner=False)
 def load_sheet_data() -> tuple[float, dict, dict, str]:
     deposit = 100_000.0
@@ -43,8 +43,7 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     meta = {"ok": False, "error": None, "rows": 0, "ts": time.time()}
     tariff_name = ""
     try:
-        raw = pd.read_csv(SHEET_URL, header=None, dtype=str,
-                          keep_default_na=False, encoding="utf-8-sig")
+        raw = pd.read_csv(SHEET_URL, header=None, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"
         return deposit, tmap, meta, tariff_name
@@ -69,13 +68,11 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
         meta["ok"] = True
         return deposit, tmap, meta, tariff_name
     names = [_norm(x) for x in raw.iloc[hdr].tolist()]
-
     def find(pred, default):
         for i, n in enumerate(names):
             if pred(n):
                 return i
         return default
-
     c_t = find(lambda n: n in {"тикер", "ticker", "secid"}, 0)
     c_cat = find(lambda n: "категор" in n or "category" in n, 1)
     c_a = find(lambda n: n in {"a", "точка a", "а"}, 2)
@@ -84,14 +81,11 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     c_sell = find(lambda n: "продаж" in n and "уровень" in n, None)
     c_m = find(lambda n: ("движен" in n or "movement" in n or "move" in n
                           or n in {"тип", "type", "движ", "движ."}), None)
-    c_comment = find(lambda n: "коммент" in n or "comment" in n
-                     or n in {"комм", "прим", "примечание"}, None)
-
+    c_comment = find(lambda n: "коммент" in n or "comment" in n or n in {"комм", "прим", "примечание"}, None)
     def cell(row, idx):
         if idx is None or idx >= len(row):
             return None
         return row.iloc[idx]
-
     for i in range(hdr + 1, len(raw)):
         row = raw.iloc[i]
         t = str(cell(row, c_t) or "").strip().upper()
@@ -120,16 +114,13 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     meta["ok"] = True
     return deposit, tmap, meta, tariff_name
 
-# ══════════════════════════════════════════════════════════════════
-# GOOGLE SHEETS: комиссии опционов
-# ══════════════════════════════════════════════════════════════════
+# ── Google Sheets: комиссии опционов ──
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_option_commissions() -> tuple[dict, dict]:
     book: dict[str, dict] = {}
     meta = {"ok": False, "error": None, "ts": time.time()}
     try:
-        raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str,
-                          keep_default_na=False, encoding="utf-8-sig")
+        raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"
         return book, meta
@@ -137,14 +128,12 @@ def load_option_commissions() -> tuple[dict, dict]:
         meta["error"] = "лист пуст"
         return book, meta
     cols = [str(c).strip().lower() for c in raw.columns]
-
     def find_col(*variants):
         for v in variants:
             for i, c in enumerate(cols):
                 if v in c:
                     return i
         return None
-
     c_name = find_col("название", "тариф", "name")
     if c_name is None:
         c_name = 0
@@ -166,12 +155,11 @@ def load_option_commissions() -> tuple[dict, dict]:
         mn = parse_number(row.iloc[c_min]) if c_min < raw.shape[1] else None
         if pct is None:
             continue
-        book[name] = {"broker": broker, "pct": pct,
-                      "min": mn if mn is not None else 20.0}
+        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 20.0}
     meta["ok"] = True
     return book, meta
 
-def resolve_commission(tariff_name, book, default_pct, default_min):
+def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float) -> tuple[float, float, str, bool]:
     if not tariff_name:
         return default_pct, default_min, "", False
     if tariff_name in book:
@@ -183,9 +171,7 @@ def resolve_commission(tariff_name, book, default_pct, default_min):
             return rec["pct"], rec["min"], name, True
     return default_pct, default_min, tariff_name, False
 
-# ══════════════════════════════════════════════════════════════════
-# ОПЦИОННЫЕ СЕРИИ / ДОСКА
-# ══════════════════════════════════════════════════════════════════
+# ── Опционные серии / доска ──
 def get_asset_code_and_type(asset_input: str, asset_type_ui: str):
     return resolve_option_calc_code(asset_input, asset_type_ui)
 
@@ -201,21 +187,18 @@ def fetch_optionseries(asset: str, asset_type_ui: str):
         if isinstance(data, list):
             for item in data:
                 if "optionseries_code" in item and "expiration_date" in item:
-                    series.append({"code": item["optionseries_code"],
-                                   "expiry": item["expiration_date"]})
+                    series.append({"code": item["optionseries_code"], "expiry": item["expiration_date"]})
         elif isinstance(data, dict) and "data" in data:
             for item in data["data"]:
                 if "optionseries_code" in item and "expiration_date" in item:
-                    series.append({"code": item["optionseries_code"],
-                                   "expiry": item["expiration_date"]})
+                    series.append({"code": item["optionseries_code"], "expiry": item["expiration_date"]})
         if series:
             return series
     return []
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_all_series_for_asset(asset: str, asset_type_ui: str):
-    return sorted(fetch_optionseries(asset, asset_type_ui),
-                  key=lambda x: x.get("expiry", ""))
+    return sorted(fetch_optionseries(asset, asset_type_ui), key=lambda x: x.get("expiry", ""))
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_series_info(asset: str, asset_type_ui: str, series_code: str):
@@ -311,9 +294,8 @@ def fetch_series_overview(asset: str, asset_type_ui: str):
         oi = float(ci.get("Открытых позиций", 0) or 0) + float(pi.get("Открытых позиций", 0) or 0)
         oi_ch = float(ci.get("ОИ изменение", 0) or 0) + float(pi.get("ОИ изменение", 0) or 0)
         stype = str(info.get("Тип серии", "—")).strip().upper()
-        m = {"WEEKLY": "W", "W": "W", "НЕДЕЛЬНАЯ": "W", "MONTHLY": "M",
-             "M": "M", "МЕСЯЧНАЯ": "M", "QUARTERLY": "Q", "Q": "Q",
-             "КВАРТАЛЬНАЯ": "Q"}
+        m = {"WEEKLY": "W", "W": "W", "НЕДЕЛЬНАЯ": "W", "MONTHLY": "M", "M": "M",
+             "МЕСЯЧНАЯ": "M", "QUARTERLY": "Q", "Q": "Q", "КВАРТАЛЬНАЯ": "Q"}
         stype_short = m.get(stype, stype[:1] or "—")
         expiry = info.get("Дата исполнения", s.get("expiry", "—"))
         try:
@@ -321,15 +303,12 @@ def fetch_series_overview(asset: str, asset_type_ui: str):
             disp = f"{d.strftime('%Y-%m-%d')} ({(d - today).days})"
         except Exception:
             disp = expiry
-        rows.append({"Тип": stype_short, "Экспирация": disp,
-                     "_expiry_raw": expiry, "Объём": vol_rub,
-                     "Контр": vol_contr, "OI": oi, "Δ OI": oi_ch,
+        rows.append({"Тип": stype_short, "Экспирация": disp, "_expiry_raw": expiry,
+                     "Объём": vol_rub, "Контр": vol_contr, "OI": oi, "Δ OI": oi_ch,
                      "_series_code": s["code"]})
     return pd.DataFrame(rows)
 
-# ══════════════════════════════════════════════════════════════════
-# БАРЫ / ЦЕНЫ (с удалением выходных)
-# ══════════════════════════════════════════════════════════════════
+# ── Бары (с удалением выходных) ──
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     if not secid:
@@ -351,7 +330,7 @@ def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     df = df.dropna(subset=["begin", "open", "high", "low", "close"])
     df = df[df["begin"] >= pd.Timestamp("2000-01-01")]
     df = df[(df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)]
-    df = df[df["begin"].dt.dayofweek < 5]  # удаление выходных
+    df = df[df["begin"].dt.dayofweek < 5]  # Удаление выходных
     return df.sort_values("begin").reset_index(drop=True)
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -396,23 +375,19 @@ def fetch_last_price_from_iss(secid: str, asset_type_ui: str):
     if not rows or not cols:
         return {"last": None}
     rd = dict(zip(cols, rows[0]))
-    for key in ("LAST", "MARKETPRICE", "LCLOSEPRICE", "LASTTOPREVPRICE",
-                "OPEN", "SETTLEPRICE"):
+    for key in ("LAST", "MARKETPRICE", "LCLOSEPRICE", "LASTTOPREVPRICE", "OPEN", "SETTLEPRICE"):
         val = rd.get(key)
         if val and val > 0:
             return {"last": float(val)}
     return {"last": None}
 
-# ══════════════════════════════════════════════════════════════════
-# ДАННЫЕ БА С ISS
-# ══════════════════════════════════════════════════════════════════
+# ── Данные БА с ISS ──
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_futures_info_iss(secid: str):
     if not secid:
         return None
     url = f"https://iss.moex.com/iss/engines/futures/markets/forts/securities/{secid}.json"
-    data = iss_get_json(url, params={"iss.meta": "off",
-                                     "iss.only": "securities,marketdata"}, timeout=15)
+    data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities,marketdata"}, timeout=15)
     if data is None:
         return None
     result = {"last": None, "expiration": None, "secid": secid}
@@ -426,8 +401,7 @@ def fetch_futures_info_iss(secid: str):
     md = data.get("marketdata", {})
     if md.get("data"):
         rd = dict(zip(md["columns"], md["data"][0]))
-        for key in ("LAST", "MARKETPRICE", "LCLOSEPRICE", "LASTTOPREVPRICE",
-                    "OPEN", "SETTLEPRICE"):
+        for key in ("LAST", "MARKETPRICE", "LCLOSEPRICE", "LASTTOPREVPRICE", "OPEN", "SETTLEPRICE"):
             v = rd.get(key)
             if v and v > 0:
                 result["last"] = float(v)
@@ -439,8 +413,7 @@ def fetch_stock_info_iss(secid: str):
     if not secid:
         return None
     url = f"https://iss.moex.com/iss/engines/stock/markets/shares/securities/{secid}.json"
-    data = iss_get_json(url, params={"iss.meta": "off",
-                                     "iss.only": "securities,marketdata"}, timeout=15)
+    data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities,marketdata"}, timeout=15)
     if data is None:
         return None
     result = {"last": None, "shortname": None, "secid": secid}
@@ -468,8 +441,7 @@ def fetch_index_info_iss(secid: str):
     if not secid:
         return None
     url = f"https://iss.moex.com/iss/engines/stock/markets/index/securities/{secid}.json"
-    data = iss_get_json(url, params={"iss.meta": "off",
-                                     "iss.only": "securities,marketdata"}, timeout=15)
+    data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities,marketdata"}, timeout=15)
     if data is None:
         return None
     result = {"last": None, "secid": secid, "expiration": None}
@@ -522,3 +494,122 @@ def fetch_futures_contracts_list(asset_code: str):
         return result
     except Exception:
         return []
+
+# ── Дивиденды / G-кривая ──
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_dividends_smartlab() -> pd.DataFrame:
+    url = "https://smart-lab.ru/dividends/index/order_by_ticker/desc/"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    try:
+        r = requests.get(url, headers=headers, timeout=20, verify=False)
+        r.raise_for_status()
+    except Exception:
+        return pd.DataFrame(columns=["ticker", "dividend_rub", "record_date", "stock_price"])
+    rows = re.findall(r'<tr[^>]*>(.*?)</tr>', r.text, flags=re.DOTALL | re.IGNORECASE)
+    records = []
+    for row_html in rows:
+        cells = re.findall(r'<td[^>]*>(.*?)</td>', row_html, flags=re.DOTALL | re.IGNORECASE)
+        if len(cells) < 10:
+            continue
+        clean = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
+        ticker = clean[1].upper() if len(clean) > 1 else ""
+        if not ticker or not re.match(r'^[A-Z0-9]+$', ticker):
+            continue
+        try:
+            dividend = float(clean[3].replace(",", ".").replace(" ", ""))
+        except Exception:
+            continue
+        date_str = None
+        for idx in (7, 6, 8):
+            if idx < len(clean) and re.match(r'\d{2}\.\d{2}\.\d{4}', clean[idx]):
+                date_str = clean[idx]
+                break
+        if not date_str:
+            continue
+        try:
+            record_date = datetime.strptime(date_str, "%d.%m.%Y").date()
+        except Exception:
+            continue
+        stock_price = None
+        try:
+            stock_price = float(clean[9].replace(",", ".").replace(" ", "").replace("₽", ""))
+        except Exception:
+            pass
+        records.append({"ticker": ticker, "dividend_rub": dividend,
+                        "record_date": record_date, "stock_price": stock_price})
+    return pd.DataFrame(records)
+
+def get_dividend_yield_for_ticker(ticker: str, expiry_str: str):
+    df = fetch_dividends_smartlab()
+    if df.empty:
+        return None, None, None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+    except Exception:
+        return None, None, None
+    candidates = df[(df["ticker"] == ticker.upper()) & (df["record_date"] <= exp_date)
+                    & (df["record_date"] >= date.today())]
+    if candidates.empty:
+        return None, None, None
+    row = candidates.sort_values("record_date").iloc[0]
+    div = float(row["dividend_rub"])
+    price = row["stock_price"]
+    if price is None or price <= 0:
+        return None, None, None
+    return div / price, float(price), row["record_date"]
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_g_curve_params():
+    url = "https://iss.moex.com/iss/engines/stock/zcyc/securities.json"
+    data = iss_get_json(url, timeout=15)
+    if data is None:
+        return None
+    params = data.get('params', {})
+    columns, values = params.get('columns', []), params.get('data', [])
+    if not columns or not values:
+        return None
+    df = pd.DataFrame(values, columns=columns)
+    row = df.iloc[0]
+    try:
+        return {'beta0': float(row['B1']), 'beta1': float(row['B2']),
+                'beta2': float(row['B3']), 'tau': float(row['T1']),
+                'g': [float(row[f'G{i}']) for i in range(1, 10)]}
+    except Exception:
+        return None
+
+_GC_A = [0.0, 0.4, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0]
+_GC_B = [0.4, 0.6, 1.0, 1.6, 2.4, 4.0, 6.4, 9.6, 16.0]
+
+def g_curve_yield(t_years: float, p: dict):
+    if p is None or t_years <= 0:
+        return None
+    b0, b1, b2, tau = p['beta0'], p['beta1'], p['beta2'], p['tau']
+    g = p['g']
+    if tau <= 0:
+        tau = 1.0
+    exp_term = math.exp(-t_years / tau)
+    frac = (1 - exp_term) * tau / t_years
+    term4 = 0.0
+    for i in range(9):
+        if _GC_B[i] != 0:
+            term4 += g[i] * math.exp(-((t_years - _GC_A[i]) ** 2) / (_GC_B[i] ** 2))
+    raw = b0 + b1 * frac + b2 * (frac - exp_term) + term4
+    rate_pct = raw / 10000.0
+    if rate_pct < 0.5 or rate_pct > 50:
+        rate_pct = raw / 100.0 if raw > 100 else raw
+    return rate_pct
+
+def get_risk_free_rate_for_expiry(expiry_str: str, current_str: str = None):
+    params = fetch_g_curve_params()
+    if params is None:
+        return None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+        cur_date = (datetime.strptime(current_str, "%Y-%m-%d").date()
+                    if current_str else date.today())
+        days = (exp_date - cur_date).days
+        if days <= 0:
+            return None
+        return round(g_curve_yield(days / 365.0, params), 4)
+    except Exception:
+        return None
