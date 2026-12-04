@@ -1,11 +1,11 @@
-# tabs/board_tab.py — Вкладка «Доска» (22 колонки, цвета/подсветка БЕЗ изменений)
+# tabs/board_tab.py — Вкладка «Доска»
 
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
 from data_loaders import fetch_optionseries, fetch_optionboard, fetch_volatility_graph
-from utils import resolve_canonical_asset_code, format_series_label
+from utils import format_series_label, resolve_canonical_asset_code
 
 _PLOTLY_STATIC_CONFIG = {
     'staticPlot': True, 'displayModeBar': False, 'displaylogo': False,
@@ -13,7 +13,6 @@ _PLOTLY_STATIC_CONFIG = {
 }
 
 def push_strikes_to_calculator(strikes_iv: list, central_strike):
-    """postMessage-мост к index.html (как в исходном app)."""
     import json
     import streamlit.components.v1 as components
     payload = {"type": "setStrikes", "strikes": strikes_iv, "central": central_strike}
@@ -38,34 +37,18 @@ def push_strikes_to_calculator(strikes_iv: list, central_strike):
 
 
 def render_board_tab(find_alert_levels, fetch_series_overview):
+    # Используем глобальные значения
+    _board_asset = st.session_state.get("global_ticker", "SBER")
+    _board_cat = st.session_state.get("global_category", "Акция")
+
     for _k, _v in (
-        ("board_asset", "SBER"), ("board_category", "Акция"),
         ("board_series_list", []), ("board_series_code", ""),
         ("board_expiry", ""), ("board_autoloaded_for", (None, None)),
     ):
         if _k not in st.session_state:
             st.session_state[_k] = _v
 
-    _bc1, _bc2 = st.columns([3, 2])
-    with _bc1:
-        _board_raw_asset = st.text_input("Тикер", value=st.session_state.board_asset,
-                                         key="board_asset_input", placeholder="SBER, GAZP…").strip()
-    with _bc2:
-        _cat_opts = ["Акция", "Фьючерс", "Валюта", "Товар", "Индекс"]
-        _cat_idx = (_cat_opts.index(st.session_state.board_category)
-                    if st.session_state.board_category in _cat_opts else 0)
-        _board_cat = st.selectbox("Категория", _cat_opts, index=_cat_idx, key="board_category_select")
-
     _btn_reload = st.button("🔄 Обновить серии", use_container_width=True, key="board_reload_btn")
-    _board_asset = resolve_canonical_asset_code(_board_raw_asset, _board_cat)
-    if (_board_asset != st.session_state.board_asset
-            or _board_cat != st.session_state.board_category):
-        st.session_state.board_asset = _board_asset
-        st.session_state.board_category = _board_cat
-        st.session_state.board_series_list = []
-        st.session_state.board_series_code = ""
-        st.session_state.board_expiry = ""
-        st.session_state.board_autoloaded_for = (None, None)
 
     _board_loaded_for = st.session_state.get("board_autoloaded_for", (None, None))
     _need_reload = (_board_asset and (_board_asset, _board_cat) != _board_loaded_for) or _btn_reload
@@ -164,7 +147,6 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
                            "iv": float(_iv) if _iv is not None else None})
     push_strikes_to_calculator(strikes_iv, central)
 
-    # ── 22 колонки: цвета и правила выделения — БЕЗ ИЗМЕНЕНИЙ ──
     rows = []
     for _k in strikes:
         _c = c_map.get(_k, {}); _p = p_map.get(_k, {})
@@ -206,10 +188,8 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
     def style_row(row):
         _strike = float(row["K"])
         is_central = central is not None and abs(_strike - float(central)) < 0.01
-        is_buy_strike = (buy_strike_match is not None
-                         and abs(_strike - float(buy_strike_match)) < 0.01)
-        is_sell_strike = (sell_strike_match is not None
-                          and abs(_strike - float(sell_strike_match)) < 0.01)
+        is_buy_strike = (buy_strike_match is not None and abs(_strike - float(buy_strike_match)) < 0.01)
+        is_sell_strike = (sell_strike_match is not None and abs(_strike - float(sell_strike_match)) < 0.01)
         styles = []
         for col in row.index:
             style = ""
