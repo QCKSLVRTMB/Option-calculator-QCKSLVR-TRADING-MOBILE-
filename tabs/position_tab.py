@@ -1,17 +1,16 @@
-# tabs/position_tab.py — Вкладка «Позиция»: спреды, риск продавца, графики без выходных
-
-import math
-from datetime import datetime, date
+# tabs/position_tab.py — Вкладка «Позиция»
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import streamlit as st
+from datetime import datetime, date
 from plotly.subplots import make_subplots
 
-from data_loaders import (fetch_optionboard, fetch_all_series_for_asset,
-                          fetch_futures_contracts_list, fetch_futures_info_iss,
-                          fetch_ba_iss_info, fetch_bars, get_last_close_price,
+import streamlit as st
+
+from data_loaders import (fetch_bars, get_last_close_price, fetch_optionboard,
+                          fetch_all_series_for_asset, fetch_futures_contracts_list,
+                          fetch_futures_info_iss, fetch_ba_iss_info,
                           resolve_underlying_secid)
 from utils import (format_series_label, _side_internal, _side_from_qty,
                    _new_position_id, _bs_price_np, _months_between,
@@ -28,19 +27,17 @@ _PLOTLY_HOVER_CONFIG = {
 }
 
 
-def render_position_tab(comm_pct_buy, comm_min_buy, comm_pct_sell):
-    """
-    comm_pct_buy/min — комиссия ПОКУПКИ; comm_pct_sell/min — комиссия ПРОДАЖИ.
-    Риск покупателя = премия + комиссия. Риск продавца снижается премией,
-    полученной от встречных продаж (спреды).
-    """
+def render_position_tab(comm_pct, comm_min):
+    # Используем глобальные значения
+    _asset_now = st.session_state.get("global_ticker", "")
+    _atype_now = st.session_state.get("global_category", "")
+
     if "positions" not in st.session_state:
         st.session_state.positions = []
 
     def _calc_comm(premium, side="Buy"):
-        pct = comm_pct_buy if side == "Buy" else comm_pct_sell
-        return calc_commission(premium, "Опцион", min_comm_options=comm_min_buy,
-                               comm_options_pct=pct)
+        return calc_commission(premium, "Опцион", min_comm_options=comm_min,
+                               comm_options_pct=comm_pct)
 
     def _get_board_price(_strike, _opt_type, _side, _c_map, _p_map):
         if _strike is None:
@@ -62,8 +59,6 @@ def render_position_tab(comm_pct_buy, comm_min_buy, comm_pct_sell):
     # ── Добавить позицию ──
     with st.container(border=True):
         st.markdown("**➕ Добавить позицию**")
-        _asset_now = st.session_state.get("board_asset", "")
-        _atype_now = st.session_state.get("board_category", "")
         _series_now = st.session_state.get("board_series_code", "")
         _expiry_now = st.session_state.get("board_expiry", "")
         if not (_asset_now and _atype_now and _series_now):
@@ -340,7 +335,7 @@ def render_position_tab(comm_pct_buy, comm_min_buy, comm_pct_sell):
             if _apply_changes:
                 st.rerun()
 
-    # ── Риск спредов: покупатель платит премию+ком, продавец получает премию−ком ──
+    # ── Риск спредов ──
     deposit = float(st.session_state.get("deposit_input", 100_000.0))
     risk_pct = float(st.session_state.get("risk_pct_input", 1.0))
     risk_amount = deposit * risk_pct / 100.0
@@ -435,39 +430,26 @@ def render_position_tab(comm_pct_buy, comm_min_buy, comm_pct_sell):
     with _m3:
         st.metric("ТБ", f"{len(be_points)} шт.")
 
-    # ── Биржевые графики (выходные УБРАНЫ внутри fetch_bars) ──
+    # ── Биржевые графики ──
     st.markdown("**📊 Биржевые графики**")
-    _asset_ch = st.session_state.get("board_asset", "")
-    _atype_ch = st.session_state.get("board_category", "")
-    if not _asset_ch:
-        st.caption("Выберите актив на вкладке «Доска».")
+    if not _asset_now:
+        st.caption("Выберите актив выше.")
         return
     try:
-        _eng, _mkt = _get_engine_market(_atype_ch)
-        _secid_ch = resolve_underlying_secid(_asset_ch, _atype_ch) or _asset_ch
+        _eng, _mkt = _get_engine_market(_atype_now)
+        _secid_ch = resolve_underlying_secid(_asset_now, _atype_now) or _asset_now
         _df_d1 = fetch_bars(_secid_ch, interval=24, days=180, engine=_eng, market=_mkt)
         _df_h1 = fetch_bars(_secid_ch, interval=60, days=25, engine=_eng, market=_mkt)
-        _levels = None
-        _buy_ch = _sell_ch = 0.0
-        _strikes_ch = []
-        _series_ch = st.session_state.get("board_series_code", "")
-        if _series_ch:
-            try:
-                _board_ch = fetch_optionboard(_asset_ch, _atype_ch, _series_ch)
-                _strikes_ch = sorted({float(c['strike']) for c in (_board_ch.get('call') or []) if c.get('strike') is not None}
-                                     | {float(p['strike']) for p in (_board_ch.get('put') or []) if p.get('strike') is not None})
-            except Exception:
-                pass
         _current_price_ch = None
         try:
             _current_price_ch = get_last_close_price(_secid_ch, _eng, _mkt)
         except Exception:
             pass
-        for _df, _title, _key in ((_df_d1, f"D1 — {_asset_ch}", "chart_d1_tab"),
-                                  (_df_h1, f"H1 — {_asset_ch}", "chart_h1_tab")):
+        for _df, _title, _key in ((_df_d1, f"D1 — {_asset_now}", "chart_d1_tab"),
+                                  (_df_h1, f"H1 — {_asset_now}", "chart_h1_tab")):
             if _df is None or _df.empty:
                 continue
-            _render_chart(_df, _title, _key, _strikes_ch, _buy_ch, _sell_ch, _current_price_ch)
+            _render_chart(_df, _title, _key, [], 0.0, 0.0, _current_price_ch)
     except Exception as e:
         st.warning(f"Не удалось построить графики: {e}")
 
