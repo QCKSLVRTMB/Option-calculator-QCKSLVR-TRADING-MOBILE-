@@ -1,1 +1,1 @@
-# tabs/__init__.py
+# tabs/__init__.py — пакет вкладок
