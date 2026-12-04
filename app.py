@@ -1,4 +1,4 @@
-# app.py — Калькулятор опционов QCKSLVR TRADING (точка входа)
+# app.py — Калькулятор опционов QCKSLVR TRADING
 import streamlit as st
 from styles import APP_CSS
 from utils import (fmt_px, fmt_n, build_summary, level_state, resolve_canonical_asset_code,
@@ -15,36 +15,31 @@ from tabs.position_tab import render_position_tab
 from tabs.alerts_tab import render_alerts_tab
 import time
 
-# Константы
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 DEFAULT_COMM_PCT = 0.05
 DEFAULT_COMM_MIN = 20.0
 
-# Настройка страницы
 st.set_page_config(
     page_title="Калькулятор опционов QCKSLVR TRADING",
     layout="centered",
     initial_sidebar_state="collapsed"
 )
 
-# Применение CSS
 st.markdown(APP_CSS, unsafe_allow_html=True)
 
-# Очистка кэша при первом запуске
 if "cache_cleared_v1" not in st.session_state:
     st.cache_data.clear()
     st.session_state["cache_cleared_v1"] = True
 
-# Загрузка данных
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
 option_comm_book, option_comm_meta = load_option_commissions()
 
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
     tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
 
-level_cells = sum(1 for ss in sheet_map.values() for s in ss if s.get("buy_level") is not None)
+level_cells = sum(1 for ss in sheet_map.values() for s in ss
+                  if s.get("buy_level") is not None or s.get("sell_level") is not None)
 
-# ── ОБЩИЕ ПОЛЯ ТИКЕРА И КАТЕГОРИИ ──
 st.markdown("**📊 Выбор актива**")
 _pc1, _pc2 = st.columns([3, 2])
 with _pc1:
@@ -60,12 +55,10 @@ with _pc2:
 st.session_state["global_ticker"] = resolve_canonical_asset_code(_raw_asset, _asset_type_ui)
 st.session_state["global_category"] = _asset_type_ui
 
-# Вкладки
 tab_calc, tab_board, tab_position, tab_alerts = st.tabs([
     "Калькулятор", "Доска", "Позиция", "Оповещения",
 ])
 
-# Функции для передачи в модули
 def get_alert_assets_list():
     items = []
     seen = set()
