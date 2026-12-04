@@ -37,7 +37,7 @@ def push_strikes_to_calculator(strikes_iv: list, central_strike):
 
 
 def render_board_tab(find_alert_levels, fetch_series_overview):
-    # 🔧 Используем глобальные значения (дефолт Si/Фьючерс)
+    # Используем глобальные значения
     _board_asset = st.session_state.get("global_ticker", "Si")
     _board_cat = st.session_state.get("global_category", "Фьючерс")
 
@@ -141,7 +141,8 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
 
     strikes_iv = []
     for _k in strikes:
-        _c = c_map.get(_k, {}); _p = p_map.get(_k, {})
+        _c = c_map.get(_k, {})
+        _p = p_map.get(_k, {})
         _iv = _c.get('volatility') or _p.get('volatility')
         strikes_iv.append({"strike": int(_k) if float(_k).is_integer() else _k,
                            "iv": float(_iv) if _iv is not None else None})
@@ -149,7 +150,8 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
 
     rows = []
     for _k in strikes:
-        _c = c_map.get(_k, {}); _p = p_map.get(_k, {})
+        _c = c_map.get(_k, {})
+        _p = p_map.get(_k, {})
         _iv = _c.get('volatility') or _p.get('volatility')
         rows.append({
             "C_Tk": _c.get('secid', '—'), "C_ρ": _c.get('rho'), "C_Θ": _c.get('theta'),
@@ -249,24 +251,19 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
     with _board_container:
         st.markdown(
             "<style>"
-            "div[data-testid='stDataFrame'] div[role='gridcell'] {"
-            "  font-size: 10px !important; padding: 1px 2px !important;}"
-            "div[data-testid='stDataFrame'] div[role='columnheader'] {"
-            "  font-size: 10px !important; padding: 1px 2px !important;}"
+            "div[data-testid='stDataFrame'] div[role='gridcell'] { font-size: 10px !important; padding: 1px 2px !important; }"
+            "div[data-testid='stDataFrame'] div[role='columnheader'] { font-size: 10px !important; padding: 1px 2px !important; }"
             "</style>", unsafe_allow_html=True)
         st.dataframe(
-            df.style.apply(style_row, axis=1).format(
-                {"K": "{:.0f}", "IV%": "{:.1f}"}, precision=2, na_rep="—"),
-            column_config=column_display, use_container_width=True,
-            height=520, hide_index=True)
+            df.style.apply(style_row, axis=1).format({"K": "{:.0f}", "IV%": "{:.1f}"}, precision=2, na_rep="—"),
+            column_config=column_display, use_container_width=True, height=520, hide_index=True)
 
     _caption_extra = ""
     if buy_strike_match is not None:
         _caption_extra += f" · покупка ≈ **{buy_strike_match}**"
     if sell_strike_match is not None:
         _caption_extra += f" · продажа ≈ **{sell_strike_match}**"
-    st.caption(f"Центр: **{central if central is not None else '—'}** · "
-               f"{len(df)} страйков{_caption_extra} · 👉 тяните таблицу влево")
+    st.caption(f"Центр: **{central if central is not None else '—'}** · {len(df)} страйков{_caption_extra} · 👉 тяните таблицу влево")
 
     st.markdown("##### Улыбка волатильности")
     try:
@@ -279,8 +276,7 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=strikes_g, y=vols_g, mode='lines+markers',
                                  line=dict(color='#2c7da0', width=2),
-                                 fill='tozeroy', fillcolor='rgba(44,125,160,0.1)',
-                                 name='IV, %'))
+                                 fill='tozeroy', fillcolor='rgba(44,125,160,0.1)', name='IV, %'))
         fig.update_layout(title=dict(text="Улыбка IV", font=dict(size=11)),
                           xaxis_title="Страйк", yaxis_title="IV, %", height=280,
                           margin=dict(l=6, r=6, t=28, b=12),
