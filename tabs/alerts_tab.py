@@ -1,5 +1,4 @@
-# tabs/alerts_tab.py — Вкладка «Оповещения» для опционов
-
+# tabs/alerts_tab.py — Вкладка «Оповещения»
 from datetime import datetime
 
 import pandas as pd
@@ -30,25 +29,18 @@ def render_alerts_tab():
                               key="alerts_view_mode_radio")
         st.session_state.alerts_view_mode = _view_mode
 
-    # Источник — Google Sheets (Зигзаг уже отфильтрован в load_sheet_data)
     deposit, tmap, meta, tariff = load_sheet_data()
     if meta.get("error"):
         st.warning(f"⚠ {meta['error']}")
-    
-    # Формируем DataFrame из tmap
     rows = []
     for t, setups in tmap.items():
         for s in setups:
-            rows.append({
-                "Тикер БА": t,
-                "Категория БА": s.get("category", ""),
-                "A": s.get("a"),
-                "B": s.get("b"),
-                "Уровень покупок": s.get("buy_level"),
-                "Уровень продаж": s.get("sell_level"),
-                "Движение": s.get("move", ""),
-                "Направление": s.get("dir", ""),
-            })
+            rows.append({"Тикер БА": t, "Категория БА": s.get("category", ""),
+                         "A": s.get("a"), "B": s.get("b"),
+                         "Уровень покупок": s.get("buy_level"),
+                         "Уровень продаж": s.get("sell_level"),
+                         "Движение": s.get("move", ""), "Направление": s.get("dir", ""),
+                         "Комментарий": s.get("comment", "")})
     st.session_state.alerts_df = pd.DataFrame(rows) if rows else None
     st.session_state.alerts_loaded_at = datetime.now().strftime("%H:%M:%S")
     st.caption(f"Источник: **Google Sheets** · {st.session_state.alerts_loaded_at} · «Зигзаг» исключён")
@@ -88,8 +80,7 @@ def render_alerts_tab():
                             _last = float(_info_fb["last"])
                 except Exception:
                     pass
-            
-            # Расчет отклонений и активности
+
             if _last and _last > 0 and _lvl_buy is not None and _lvl_sell is not None:
                 _buy_dev = (_lvl_buy - _last) / _last * 100.0
                 _sell_dev = (_lvl_sell - _last) / _last * 100.0
@@ -98,7 +89,7 @@ def render_alerts_tab():
             else:
                 _buy_dev = _sell_dev = None
                 _buy_active = _sell_active = False
-            
+
             _rows_out.append({
                 "ticker": _ticker, "category": _category,
                 "lvl_buy": _lvl_buy, "lvl_sell": _lvl_sell,
@@ -106,19 +97,22 @@ def render_alerts_tab():
                 "market_price": _last, "move": _move, "dir": _dir,
                 "buy_active": _buy_active, "sell_active": _sell_active,
             })
-        
+
         _n_total = len(_rows_out)
         _n_quotes = sum(1 for _r in _rows_out if _r["market_price"])
         _n_buy = sum(1 for _r in _rows_out if _r["buy_active"])
         _n_sell = sum(1 for _r in _rows_out if _r["sell_active"])
-        
         _s1, _s2, _s3, _s4 = st.columns(4)
-        with _s1: st.metric("Всего", _n_total)
-        with _s2: st.metric("Цены", _n_quotes)
-        with _s3: st.metric("Покупка", _n_buy)
-        with _s4: st.metric("Продажа", _n_sell)
+        with _s1:
+            st.metric("Всего", _n_total)
+        with _s2:
+            st.metric("Цены", _n_quotes)
+        with _s3:
+            st.metric("Покупка", _n_buy)
+        with _s4:
+            st.metric("Продажа", _n_sell)
         st.caption("🔄 30 сек · CLOSE D1")
-        
+
         if st.session_state.alerts_view_mode == "Карточки":
             for _r in _rows_out:
                 _dir_html = f'<span style="font-size:.6rem;color:#5a6b78;">{"🟩 BULL" if _r.get("dir")=="BULL" else "🟥 BEAR" if _r.get("dir")=="BEAR" else ""}</span>'
