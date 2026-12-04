@@ -1,33 +1,42 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff, комиссии
+# utils.py — утилиты, HTTP-клиент ISS, резолвер кодов, зоны A/B, payoff
+# ВАЖНО: этот файл НЕ импортирует ничего из проекта — только stdlib + numpy/pandas/requests/streamlit
 from __future__ import annotations
 import math
 import re
+import time
 import uuid
+import urllib3
 from datetime import datetime, date, timedelta
 
 import numpy as np
 import pandas as pd
+import requests
+import streamlit as st
+from requests.adapters import HTTPAdapter, Retry
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ── Константы ──
+API_BASE_URL = "https://iss.moex.com/iss/apps/option-calc/v1"
 ASSET_TYPE_MAP = {
     "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
     "Товар": "commodity", "Индекс": "index",
 }
-
-DEFAULT_COMM_OPTIONS_PCT = 3.0
-DEFAULT_COMM_OPTIONS_MIN = 20.0
-
-# 🔧 ЛОТНОСТЬ по категориям (MOEX)
-LOT_SIZES = {
-    "Акция": 10,    # опционы на акции — 10 акций в лоте
-    "Фьючерс": 1,
-    "Валюта": 1,
-    "Товар": 1,
-    "Индекс": 1,
+_SHARE_TO_FUTURE_ALIAS = {
+    "GAZP": "GAZR", "SBER": "SBRF", "SBERP": "SBPR",
+    "MTSS": "MTSI", "SNGS": "SNGR", "SNGSP": "SNGP", "TRNFP": "TRNF",
+}
+_UI_TO_ASSET_TYPES = {
+    "Акция":   [("share",     None)],
+    "Фьючерс": [("futures",   None)],
+    "Индекс":  [("index",     None), ("futures", "index")],
+    "Валюта":  [("currency",  None), ("futures", "currency")],
+    "Товар":   [("commodity", None), ("futures", "commodity")],
 }
 
-BELL = "🔔"
+DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+BELL = "🔔"
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
@@ -60,6 +69,104 @@ MOEX_INSTRUMENTS = {
     "Валюты": {"Si": ("Валюта", "USD/RUB"), "Eu": ("Валюта", "EUR/RUB")},
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
+
+DEFAULT_COMM_OPTIONS_PCT = 3.0
+DEFAULT_COMM_OPTIONS_MIN = 20.0
+
+# Лотность по категориям (MOEX)
+LOT_SIZES = {
+    "Акция": 10,    # опционы на акции — 10 акций в лоте
+    "Фьючерс": 1,
+    "Валюта": 1,
+    "Товар": 1,
+    "Индекс": 1,
+}
+
+# ── HTTP-клиент ISS (встроен в utils, чтобы не было внешних модулей) ──
+@st.cache_resource(show_spinner=False)
+def _session() -> requests.Session:
+    s = requests.Session()
+    s.verify = False  # сертификаты Минцифры
+    s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
+    s.mount("https://", HTTPAdapter(
+        max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
+        pool_maxsize=8))
+    return s
+
+def iss_get(url, params=None, timeout=20):
+    for attempt in range(3):
+        try:
+            r = _session().get(url, params=params, timeout=timeout)
+            r.raise_for_status()
+            return r
+        except requests.exceptions.RequestException:
+            if attempt == 2:
+                return None
+            time.sleep(0.7 * (attempt + 1))
+    return None
+
+def iss_get_json(url, params=None, timeout=20):
+    r = iss_get(url, params=params, timeout=timeout)
+    if r is None:
+        return None
+    try:
+        return r.json()
+    except Exception:
+        return None
+
+# ── Резолвер кодов активов ──
+_OPTION_CALC_ASSETS = None
+_OPTION_CALC_ASSETS_TS = 0.0
+
+def _load_option_calc_assets():
+    global _OPTION_CALC_ASSETS, _OPTION_CALC_ASSETS_TS
+    now = time.time()
+    if _OPTION_CALC_ASSETS is not None and (now - _OPTION_CALC_ASSETS_TS) < 21600:
+        return _OPTION_CALC_ASSETS
+    data = iss_get_json(f"{API_BASE_URL}/assets", timeout=15)
+    if isinstance(data, list):
+        _OPTION_CALC_ASSETS = data
+        _OPTION_CALC_ASSETS_TS = now
+        return _OPTION_CALC_ASSETS or []
+    _OPTION_CALC_ASSETS = None
+    _OPTION_CALC_ASSETS_TS = 0.0
+    return []
+
+def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
+    ticker = (asset_input or "").strip().upper()
+    moex_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
+    if not ticker:
+        return ticker, moex_type
+    if asset_type_ui == "Индекс" and ticker == "RTSI":
+        ticker = "RTS"
+    if asset_type_ui == "Фьючерс":
+        alias = _SHARE_TO_FUTURE_ALIAS.get(ticker)
+        if alias:
+            ticker = alias
+    assets = _load_option_calc_assets()
+    if assets:
+        wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
+        supported = {(a.get("asset_code"), a.get("asset_type"), a.get("asset_subtype")) for a in assets}
+        for atype, sub in wanted:
+            if (ticker, atype, sub) in supported:
+                return ticker, atype
+        for atype, _sub in wanted:
+            for a in assets:
+                if a.get("asset_code") == ticker and a.get("asset_type") == atype:
+                    return ticker, atype
+    return ticker, moex_type
+
+def _asset_code_candidates(asset: str, asset_type_ui: str):
+    s_upper = (asset or "").strip().upper()
+    code, _ = resolve_option_calc_code(asset, asset_type_ui)
+    cands = [code] if code else []
+    if s_upper and s_upper not in cands:
+        cands.append(s_upper)
+    if asset_type_ui == "Фьючерс":
+        alias = _SHARE_TO_FUTURE_ALIAS.get(s_upper)
+        if alias and alias not in cands:
+            cands.append(alias)
+    return cands or [s_upper]
 
 # ── Форматы ──
 def parse_number(val) -> float | None:
@@ -156,13 +263,13 @@ def resolve_canonical_asset_code(user_input: str, asset_type_ui: str = None) -> 
                 return code
     return s_upper
 
+@st.cache_data(ttl=86400, show_spinner=False)
 def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
     if asset_type_ui == "Акция":
         return asset_code.upper()
     if asset_type_ui == "Индекс":
         return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
     if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
-        from http_client import iss_get_json
         url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
         data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
         if data is None:
@@ -290,7 +397,7 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
     short_cls = "" if bull else " is-short"
     return f'<div class="ladder{short_cls}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
 
-# ── Black-Scholes ──
+# ── Black-Scholes / payoff ──
 def _months_between(d1: date, d2: date) -> float:
     return max((d2 - d1).days, 0) / 365.0
 
@@ -312,11 +419,9 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
     except Exception:
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
-# ── PAYOFF (БЕЗ комиссии — как на бирже MOEX) ──
 def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
     """
     Расчет P&L на экспирации БЕЗ комиссии (как на бирже MOEX).
-    Комиссия учитывается отдельно в таблице позиций.
     Умножает на lot_size для корректного отображения.
     """
     S = np.asarray(S_values, dtype=float)
@@ -341,10 +446,10 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             continue
         qty = int(p.get("Кол-во", 0))
         entry = float(p.get("Цена", 0))
-        # 🔧 Лотность
+        # Лотность
         atype = p.get("_atype", "Акция")
         lot_size = LOT_SIZES.get(atype, 1)
-        # 🔧 Комиссия НЕ учитывается в payoff (как на бирже)
+        # Комиссия НЕ учитывается в payoff (как на бирже)
         if p.get("Опцион") == "БА":
             pnl += (S - entry) * qty * lot_size
             continue
@@ -360,7 +465,7 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
                 leg_expiry = None
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            pnl += (intrinsic - entry) * qty * lot_size  # 🔧 БЕЗ комиссии
+            pnl += (intrinsic - entry) * qty * lot_size  # БЕЗ комиссии
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
             opt_type = "call" if p["Опцион"] == "Call" else "put"
@@ -368,7 +473,7 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             r_leg = float(p.get("_r", 0.0) or 0.0)
             q_leg = float(p.get("_q", 0.0) or 0.0)
             price_at_anchor = np.array([_bs_price_np(Si, K, T_remaining, r_leg, vol_leg, q_leg, opt_type) for Si in S])
-            pnl += (price_at_anchor - entry) * qty * lot_size  # 🔧 БЕЗ комиссии
+            pnl += (price_at_anchor - entry) * qty * lot_size  # БЕЗ комиссии
     return pnl
 
 def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anchor_expiry=None):
