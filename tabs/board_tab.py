@@ -37,9 +37,9 @@ def push_strikes_to_calculator(strikes_iv: list, central_strike):
 
 
 def render_board_tab(find_alert_levels, fetch_series_overview):
-    # Используем глобальные значения
-    _board_asset = st.session_state.get("global_ticker", "SBER")
-    _board_cat = st.session_state.get("global_category", "Акция")
+    # 🔧 Используем глобальные значения (дефолт Si/Фьючерс)
+    _board_asset = st.session_state.get("global_ticker", "Si")
+    _board_cat = st.session_state.get("global_category", "Фьючерс")
 
     for _k, _v in (
         ("board_series_list", []), ("board_series_code", ""),
