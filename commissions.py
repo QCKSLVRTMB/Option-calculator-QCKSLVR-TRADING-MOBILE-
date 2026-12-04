@@ -1,6 +1,5 @@
 # commissions.py — разрешение тарифа и расчёт комиссий
-
-from utils import DEFAULT_COMM_PCT, DEFAULT_COMM_MIN
+from utils import DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN
 
 def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float) -> tuple[float, float, str, bool]:
     if not tariff_name:
