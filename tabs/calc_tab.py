@@ -16,9 +16,9 @@ from utils import format_series_label, _get_engine_market
 
 def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
                     comm_pct, comm_min):
-    # Используем глобальные значения тикера и категории
-    _asset_canon = st.session_state.get("global_ticker", "SBER")
-    _asset_type_ui = st.session_state.get("global_category", "Акция")
+    # 🔧 Используем глобальные значения тикера и категории (дефолт Si/Фьючерс)
+    _asset_canon = st.session_state.get("global_ticker", "Si")
+    _asset_type_ui = st.session_state.get("global_category", "Фьючерс")
 
     for _k, _v in (
         ("calc_series_list", []),
