@@ -17,6 +17,7 @@ DEFAULT_COMM_OPTIONS_PCT = 0.05
 DEFAULT_COMM_OPTIONS_MIN = 20.0
 BELL = "🔔"
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}  # ← ДОБАВЛЕНО
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
