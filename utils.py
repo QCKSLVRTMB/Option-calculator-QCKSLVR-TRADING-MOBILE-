@@ -1,25 +1,37 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff (БЕЗ импорта http_client)
+# utils.py — форматы, HTTP-клиент ISS, резолвер кодов, зоны A/B, payoff
 from __future__ import annotations
-import math
-import re
-import uuid
+import math, re, time, uuid, urllib3
 from datetime import datetime, date, timedelta
 
 import numpy as np
 import pandas as pd
+import requests
+import streamlit as st
+from requests.adapters import HTTPAdapter, Retry
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ── Константы ──
+API_BASE_URL = "https://iss.moex.com/iss/apps/option-calc/v1"
 ASSET_TYPE_MAP = {
     "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
     "Товар": "commodity", "Индекс": "index",
 }
+_SHARE_TO_FUTURE_ALIAS = {
+    "GAZP": "GAZR", "SBER": "SBRF", "SBERP": "SBPR",
+    "MTSS": "MTSI", "SNGS": "SNGR", "SNGSP": "SNGP", "TRNFP": "TRNF",
+}
+_UI_TO_ASSET_TYPES = {
+    "Акция":   [("share",     None)],
+    "Фьючерс": [("futures",   None)],
+    "Индекс":  [("index",     None), ("futures", "index")],
+    "Валюта":  [("currency",  None), ("futures", "currency")],
+    "Товар":   [("commodity", None), ("futures", "commodity")],
+}
 
-DEFAULT_COMM_OPTIONS_PCT = 0.05
-DEFAULT_COMM_OPTIONS_MIN = 20.0
-
-BELL = "🔔"
-ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
 DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
+ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
+BELL = "🔔"
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
@@ -53,6 +65,98 @@ MOEX_INSTRUMENTS = {
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
 
+DEFAULT_COMM_OPTIONS_PCT = 0.05
+DEFAULT_COMM_OPTIONS_MIN = 20.0
+
+# ── HTTP-клиент ISS (встроен в utils, чтобы не было внешних модулей) ──
+@st.cache_resource(show_spinner=False)
+def _session() -> requests.Session:
+    s = requests.Session()
+    s.verify = False
+    s.headers.update({"User-Agent": "moex-options-desk/1.0",
+                      "Accept": "application/json, */*"})
+    s.mount("https://", HTTPAdapter(
+        max_retries=Retry(total=3, backoff_factor=0.5,
+                          status_forcelist=(429, 500, 502, 503, 504)),
+        pool_maxsize=8))
+    return s
+
+def iss_get(url, params=None, timeout=20):
+    for attempt in range(3):
+        try:
+            r = _session().get(url, params=params, timeout=timeout)
+            r.raise_for_status()
+            return r
+        except requests.exceptions.RequestException:
+            if attempt == 2:
+                return None
+            time.sleep(0.7 * (attempt + 1))
+    return None
+
+def iss_get_json(url, params=None, timeout=20):
+    r = iss_get(url, params=params, timeout=timeout)
+    if r is None:
+        return None
+    try:
+        return r.json()
+    except Exception:
+        return None
+
+# ── Резолвер кодов активов ──
+_OPTION_CALC_ASSETS = None
+_OPTION_CALC_ASSETS_TS = 0.0
+
+def _load_option_calc_assets():
+    global _OPTION_CALC_ASSETS, _OPTION_CALC_ASSETS_TS
+    now = time.time()
+    if _OPTION_CALC_ASSETS is not None and (now - _OPTION_CALC_ASSETS_TS) < 21600:
+        return _OPTION_CALC_ASSETS
+    data = iss_get_json(f"{API_BASE_URL}/assets", timeout=15)
+    if isinstance(data, list):
+        _OPTION_CALC_ASSETS = data
+        _OPTION_CALC_ASSETS_TS = now
+        return _OPTION_CALC_ASSETS or []
+    _OPTION_CALC_ASSETS = None
+    _OPTION_CALC_ASSETS_TS = 0.0
+    return []
+
+def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
+    ticker = (asset_input or "").strip().upper()
+    moex_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
+    if not ticker:
+        return ticker, moex_type
+    if asset_type_ui == "Индекс" and ticker == "RTSI":
+        ticker = "RTS"
+    if asset_type_ui == "Фьючерс":
+        alias = _SHARE_TO_FUTURE_ALIAS.get(ticker)
+        if alias:
+            ticker = alias
+    assets = _load_option_calc_assets()
+    if assets:
+        wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
+        supported = {(a.get("asset_code"), a.get("asset_type"),
+                      a.get("asset_subtype")) for a in assets}
+        for atype, sub in wanted:
+            if (ticker, atype, sub) in supported:
+                return ticker, atype
+        for atype, _sub in wanted:
+            for a in assets:
+                if a.get("asset_code") == ticker and a.get("asset_type") == atype:
+                    return ticker, atype
+    return ticker, moex_type
+
+def _asset_code_candidates(asset: str, asset_type_ui: str):
+    s_upper = (asset or "").strip().upper()
+    code, _ = resolve_option_calc_code(asset, asset_type_ui)
+    cands = [code] if code else []
+    if s_upper and s_upper not in cands:
+        cands.append(s_upper)
+    if asset_type_ui == "Фьючерс":
+        alias = _SHARE_TO_FUTURE_ALIAS.get(s_upper)
+        if alias and alias not in cands:
+            cands.append(alias)
+    return cands or [s_upper]
+
 # ── Форматы ──
 def parse_number(val) -> float | None:
     if val is None:
@@ -64,7 +168,10 @@ def parse_number(val) -> float | None:
     if not s or s in {"-", "+", ".", ","}:
         return None
     if "," in s and "." in s:
-        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
     else:
         s = s.replace(",", ".")
     try:
@@ -110,15 +217,16 @@ def fmt_n(v, decimals: int = 0) -> str:
         s = s.rstrip("0").rstrip(".")
     return s.replace(".", ",")
 
-def fmt_clock(ts: float | None) -> str:
+def fmt_clock(ts) -> str:
     if not ts:
         return "—"
     return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
 
-def move_tag_html(move: str | None) -> str:
+def move_tag_html(move) -> str:
     if not move or move not in MOVE_CLASSES:
         return ""
-    return f'<span class="move-tag {MOVE_CLASSES[move]}">{move}</span>'
+    cls = MOVE_CLASSES[move]
+    return f'<span class="move-tag {cls}">{move}</span>'
 
 def _norm(s) -> str:
     return re.sub(r"\s+", " ", str(s or "").strip().lower())
@@ -147,6 +255,36 @@ def resolve_canonical_asset_code(user_input: str, asset_type_ui: str = None) -> 
             if code.upper() == s_upper:
                 return code
     return s_upper
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
+    if asset_type_ui == "Акция":
+        return asset_code.upper()
+    if asset_type_ui == "Индекс":
+        return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
+    if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
+        url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
+        data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
+        if data is None:
+            return None
+        try:
+            cols = data["securities"]["columns"]
+            rows = data["securities"]["data"]
+            df = pd.DataFrame(rows, columns=cols)
+            if "ASSETCODE" not in df.columns:
+                return None
+            df = df[df["ASSETCODE"] == asset_code.upper()]
+            if df.empty:
+                return None
+            today_str = date.today().isoformat()
+            if "LASTTRADEDATE" in df.columns:
+                df_live = df[df["LASTTRADEDATE"] >= today_str]
+                df = df_live if not df_live.empty else df
+                df = df.dropna(subset=["LASTTRADEDATE"]).sort_values("LASTTRADEDATE")
+            return df.iloc[0]["SECID"] if not df.empty else None
+        except Exception:
+            return None
+    return asset_code.upper()
 
 def expiry_marker(expiry_str: str) -> str:
     try:
@@ -182,12 +320,12 @@ def _new_position_id() -> str:
     return uuid.uuid4().hex[:8]
 
 # ── Зоны A/B ──
-def zone_bands(a: float, b: float) -> tuple[float, float]:
+def zone_bands(a: float, b: float):
     p1 = a + (b - a) / 3.0
     p2 = a + 2.0 * (b - a) / 3.0
     return p1, p2
 
-def determine_zone(price, a, b) -> tuple[int | None, dict | None]:
+def determine_zone(price, a, b):
     if price is None or a is None or b is None or a == b:
         return None, None
     p1, p2 = zone_bands(a, b)
@@ -204,7 +342,7 @@ def determine_zone(price, a, b) -> tuple[int | None, dict | None]:
         z = 1 if price >= p1 else (2 if price >= p2 else 3)
     return z, info
 
-def get_option_strategy(zone: int, direction: str) -> tuple[str, str]:
+def get_option_strategy(zone: int, direction: str):
     return OPTION_STRATEGY.get((direction, zone), ("—", "Не определено"))
 
 def level_state(price, setup: dict) -> str:
@@ -219,25 +357,36 @@ def level_state(price, setup: dict) -> str:
         return "expired"
     return "reached" if price >= lvl else "armed"
 
-def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: int) -> str:
+def zone_ladder_html(info: dict, price, level, lvl_state: str, decimals: int) -> str:
     lo, hi = info["lo"], info["hi"]
     span = hi - lo
     if span <= 0:
         return ""
-    def y(v: float) -> float:
+
+    def y(v):
         return max(0.0, min(100.0, (hi - v) / span * 100.0))
+
     a, b, p1, p2 = info["a"], info["b"], info["p1"], info["p2"]
     bull = a < b
+
     def band(v_from, v_to, z):
         top = y(max(v_from, v_to))
         bot = y(min(v_from, v_to))
-        return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
+        h = max(bot - top, 0)
+        return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{h:.3f}%"><i>{z}</i></div>'
+
     bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
     oor = info.get("outside") is not None
-    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    oor_cls = " oor" if oor else ""
+    price_line = f'<div class="lad-price{oor_cls}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
     level_line = ""
     if level is not None and lo <= level <= hi:
-        cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
+        if lvl_state == "reached":
+            cls = "hit"
+        elif lvl_state == "expired":
+            cls = "off"
+        else:
+            cls = ""
         bell = BELL if lvl_state == "reached" else ""
         level_line = f'<div class="lad-level {cls}" style="top:{y(level):.3f}%"><span>{bell}</span></div>'
     top_label = "B" if bull else "A"
@@ -253,7 +402,7 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
     return f'<div class="ladder{short_cls}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
 
 # ── Black-Scholes / payoff ──
-def _months_between(d1: date, d2: date) -> float:
+def _months_between(d1, d2):
     return max((d2 - d1).days, 0) / 365.0
 
 def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
@@ -274,7 +423,7 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
     except Exception:
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
-def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
+def compute_payoff(positions, S_values, comm_func=None, anchor_expiry=None):
     S = np.asarray(S_values, dtype=float)
     pnl = np.zeros_like(S)
     all_expiries = []
@@ -335,14 +484,13 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
                 be.append(float(prices[i - 1] + (prices[i] - prices[i - 1]) * (-pnl[i - 1]) / denom))
     return be
 
-# ── Комиссии ──
 def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN):
     if premium is None or premium <= 0:
         return 0.0
     return max((pct / 100.0) * premium, min_comm)
 
 # ── Сводка ──
-def build_summary(tmap: dict, prices: dict) -> list[dict]:
+def build_summary(tmap: dict, prices: dict) -> list:
     out = []
     for t, setups in tmap.items():
         price = prices.get(t)
@@ -363,7 +511,7 @@ def build_summary(tmap: dict, prices: dict) -> list[dict]:
             })
     return out
 
-def sort_summary(items: list[dict], mode: str) -> list[dict]:
+def sort_summary(items: list, mode: str) -> list:
     rank = {"reached": 0, "armed": 1, "none": 2, "expired": 3}
     if mode == "По тикеру":
         return sorted(items, key=lambda x: (x["ticker"], x["dir"]))
