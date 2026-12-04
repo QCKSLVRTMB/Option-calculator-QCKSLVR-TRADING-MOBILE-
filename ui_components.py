@@ -1,33 +1,15 @@
-# ui_components.py — заголовок, сайдбар, сводка (стиль "11")
+# ui_components.py — UI компоненты (сайдбар, сводка)
 
 import streamlit as st
 from utils import (fmt_px, fmt_n, fmt_clock, BELL, ZONE_EMOJI,
                    level_state, determine_zone, zone_ladder_html,
-                   sort_summary)
-
-def render_app_title(level_cells: int, hot_count: int):
-    st.markdown(
-        f"""
-        <div class="app-title">
-        <div class="app-title-main">
-        <h1>Калькулятор опционов QCKSLVR TRADING</h1>
-        <div class="sub">MOEX OPTIONS · RISK DESK · ZONES A/B</div>
-        </div>
-        <div class="pulse">уровни <b>{level_cells}</b> · 🔔 <b>{hot_count}</b></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+                   sort_summary, get_option_strategy)
 
 def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
                    tariff_found, resolved_tariff, tariff_name_raw,
                    comm_pct_buy, comm_min_buy, comm_pct_sell,
                    summary_all, hot_count, setups, ticker, dec,
                    prices, sheet_meta, commission_meta, fut_ts):
-    """
-    Боковое меню для опционов: Депозит/риск → Лимиты → Тариф →
-    Сводка по активам → Зоны A/B → Мета.
-    """
     with st.sidebar:
         st.header("Депозит и риск на сделку")
         st.markdown("База для расчёта объёма позиции и денежного риска.")
@@ -64,7 +46,7 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
         st.divider()
 
         st.header("Сводка по активам")
-        st.markdown("Тикеры БА с опционными уровнями. 🟩 LONG · 🟥 SHORT · 🔔 сигнал.")
+        st.markdown("Тикеры БА с опционными уровнями. 🟩 BULL · 🟥 BEAR · 🔔 сигнал.")
         st.markdown(
             f'<div class="sum-head"><span class="badge">{len({x["ticker"] for x in summary_all})} активов</span>'
             f'<span class="badge{" hot" if hot_count else ""}">🔔 {hot_count} сработало</span></div>',
@@ -84,7 +66,7 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
                     mark = f'<span class="bell">🔔 {fmt_px(x["level"], x["decimals"])}</span>'
                 elif x["state"] == "expired":
                     mark = '<span class="off">снят</span>'
-                em = "🟩" if x["dir"] == "LONG" else "🟥"
+                em = "🟩" if x["dir"] == "BULL" else "🟥"
                 hint = (f'{x["ticker"]} · {x["dir"]} · цена {fmt_px(x["price"], x["decimals"])}'
                         f' · A {fmt_px(x["a"], x["decimals"])} / B {fmt_px(x["b"], x["decimals"])}')
                 rows.append(
@@ -104,7 +86,8 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
             st.markdown('<div class="lbl">Загрузить сетап (A/B)</div>', unsafe_allow_html=True)
             acols = st.columns(min(3, len(setups)), gap="small")
             for i, s in enumerate(setups[:3]):
-                label = f"{s['dir'] or '—'} {fmt_px(s['a'], dec)}"
+                dir_label = "🟩 BULL" if s.get("dir") == "BULL" else "🟥 BEAR"
+                label = f"{dir_label} {fmt_px(s['a'], dec)}"
                 if acols[i].button(label, key=f"apply_ab_{ticker}_{i}", use_container_width=True):
                     st.session_state["_pending_setup"] = {"a": s.get("a"), "b": s.get("b"),
                                                           "dir": s.get("dir"), "level": s.get("level")}
@@ -120,16 +103,15 @@ def render_sidebar(deposit, sheet_deposit, risk_pct, margin_util,
             z, info = determine_zone(cur_price, point_a, point_b)
             lvl = None
             for s in setups:
-                if s.get("dir") == ("LONG" if point_a < point_b else "SHORT"):
+                if s.get("dir") == ("BULL" if point_a < point_b else "BEAR"):
                     lvl = s.get("level")
                     break
-            lvl_state = level_state(cur_price, {"level": lvl, "a": point_a,
-                                                "dir": "LONG" if point_a < point_b else "SHORT"})
+            dir_label = "BULL" if point_a < point_b else "BEAR"
+            lvl_state = level_state(cur_price, {"level": lvl, "a": point_a, "dir": dir_label})
             ladder = zone_ladder_html(info, cur_price, lvl, lvl_state, dec)
             if z:
-                zt, zl_text = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
-                               3: ("Зона 3", "высокий риск")}[z]
-                zcard = f'<div class="zone-card z{z}"><span class="zn">{ZONE_EMOJI[z]} {zt}</span><span class="zl">{zl_text} · цена {fmt_px(cur_price, dec)}</span></div>'
+                strategy = get_option_strategy(z, dir_label)
+                zcard = f'<div class="zone-card z{z}"><span class="zn">{ZONE_EMOJI[z]} Зона {z}</span><span class="zl">{strategy} · цена {fmt_px(cur_price, dec)}</span></div>'
             else:
                 zcard = f'<div class="zone-card z0"><span class="zn">▫️ Вне диапазона</span><span class="zl">цена {fmt_px(cur_price, dec)}</span></div>'
             st.markdown(f'<div class="desk">{ladder}<div class="desk-side">{zcard}</div></div>',
