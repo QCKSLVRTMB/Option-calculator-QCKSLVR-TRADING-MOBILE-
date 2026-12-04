@@ -1,7 +1,8 @@
-# app.py — Калькулятор опционов QCKSLVR TRADING · монитор уровней и зон A/B
+# app.py — Калькулятор опционов QCKSLVR TRADING
 from __future__ import annotations
 import math, re, time, uuid, json, hashlib, urllib3
 from datetime import datetime, date, timedelta
+from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
@@ -11,7 +12,6 @@ import streamlit as st
 import streamlit.components.v1 as components
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from pathlib import Path
 from requests.adapters import HTTPAdapter, Retry
 
 # ============================ КОНСТАНТЫ ============================
@@ -22,7 +22,6 @@ COMMISSIONS_OPT_URL = (
     f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq"
     f"?tqx=out:csv&sheet={quote('Комиссии опционов')}"
 )
-HTML_PLACEHOLDER = "/*__INJECT_PLACEHOLDER__*/{}"
 
 ASSET_TYPE_MAP = {
     "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
@@ -39,14 +38,13 @@ _UI_TO_ASSET_TYPES = {
     "Валюта":  [("currency",  None), ("futures", "currency")],
     "Товар":   [("commodity", None), ("futures", "commodity")],
 }
+
 DIR_EMOJI = {"BULL": "🟩", "BEAR": "🟥"}
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
 BELL = "🔔"
 ZONE_LABEL = {1: ("Зона 1", "оптимальная"), 2: ("Зона 2", "повышенный риск"),
               3: ("Зона 3", "высокий риск")}
 MOVE_CLASSES = {"Зигзаг": "move-zigzag", "Тенденция": "move-trend", "Волна": "move-wave"}
-DEFAULT_COMM_PCT = 0.05
-DEFAULT_COMM_MIN = 20.0
 
 OPTION_STRATEGY = {
     ("BULL", 1): ("+C / −P", "Покупка Call / Продажа Put"),
@@ -76,6 +74,9 @@ MOEX_INSTRUMENTS = {
     "Валюты": {"Si": ("Валюта", "USD/RUB"), "Eu": ("Валюта", "EUR/RUB")},
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
+
+DEFAULT_COMM_PCT = 0.05
+DEFAULT_COMM_MIN = 20.0
 
 # ============================ УТИЛИТЫ ============================
 def parse_number(val):
@@ -147,11 +148,33 @@ def resolve_canonical_asset_code(user_input, asset_type_ui=None):
             if code.upper() == s_upper: return code
     return s_upper
 
+def resolve_underlying_secid(asset_code, asset_type_ui):
+    if asset_type_ui == "Акция": return asset_code.upper()
+    if asset_type_ui == "Индекс":
+        return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
+    if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
+        url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
+        data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
+        if data is None: return None
+        try:
+            cols = data["securities"]["columns"]; rows = data["securities"]["data"]
+            df = pd.DataFrame(rows, columns=cols)
+            if "ASSETCODE" not in df.columns: return None
+            df = df[df["ASSETCODE"] == asset_code.upper()]
+            if df.empty: return None
+            today_str = date.today().isoformat()
+            if "LASTTRADEDATE" in df.columns:
+                df_live = df[df["LASTTRADEDATE"] >= today_str]
+                df = df_live if not df_live.empty else df
+                df = df.dropna(subset=["LASTTRADEDATE"]).sort_values("LASTTRADEDATE")
+            return df.iloc[0]["SECID"] if not df.empty else None
+        except Exception: return None
+    return asset_code.upper()
+
 def expiry_marker(expiry_str):
     try: d = datetime.strptime(expiry_str, "%Y-%m-%d").date()
     except Exception: return "⚪"
-    today = date.today()
-    mon = today - timedelta(days=today.weekday())
+    today = date.today(); mon = today - timedelta(days=today.weekday())
     if d <= mon + timedelta(days=13): return "🔴"
     if d <= mon + timedelta(days=20): return "🔵"
     return "🟢"
@@ -173,7 +196,67 @@ def _side_internal(side_ui):
 def _new_position_id():
     return uuid.uuid4().hex[:8]
 
-# ============================ HTTP ISS ============================
+# ============================ ЗОНЫ A/B ============================
+def zone_bands(a, b):
+    p1 = a + (b - a) / 3.0; p2 = a + 2.0 * (b - a) / 3.0
+    return p1, p2
+
+def determine_zone(price, a, b):
+    if price is None or a is None or b is None or a == b:
+        return None, None
+    p1, p2 = zone_bands(a, b)
+    lo, hi = min(a, b), max(a, b)
+    info = {"a": a, "b": b, "p1": p1, "p2": p2, "lo": lo, "hi": hi,
+            "dir": "BULL" if a < b else "BEAR"}
+    if price < lo or price > hi:
+        info["outside"] = "below" if price < lo else "above"
+        return None, info
+    info["outside"] = None
+    if a < b: z = 1 if price <= p1 else (2 if price <= p2 else 3)
+    else: z = 1 if price >= p1 else (2 if price >= p2 else 3)
+    return z, info
+
+def get_option_strategy(zone, direction):
+    return OPTION_STRATEGY.get((direction, zone), ("—", "Не определено"))
+
+def level_state(price, setup):
+    lvl, a, d = setup.get("level"), setup.get("a"), setup.get("dir")
+    if price is None or lvl is None or a is None or d is None: return "none"
+    if d == "BULL":
+        if price < a: return "expired"
+        return "reached" if price <= lvl else "armed"
+    if price > a: return "expired"
+    return "reached" if price >= lvl else "armed"
+
+def zone_ladder_html(info, price, level, lvl_state, decimals):
+    lo, hi = info["lo"], info["hi"]; span = hi - lo
+    if span <= 0: return ""
+    def y(v): return max(0.0, min(100.0, (hi - v) / span * 100.0))
+    a, b, p1, p2 = info["a"], info["b"], info["p1"], info["p2"]
+    bull = a < b
+    def band(vf, vt, z):
+        top = y(max(vf, vt)); bot = y(min(vf, vt))
+        return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
+    bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
+    oor = info.get("outside") is not None
+    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    level_line = ""
+    if level is not None and lo <= level <= hi:
+        cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
+        bell = BELL if lvl_state == "reached" else ""
+        level_line = f'<div class="lad-level {cls}" style="top:{y(level):.3f}%"><span>{bell}</span></div>'
+    top_label = "B" if bull else "A"; bot_label = "A" if bull else "B"
+    mid_hi_v, mid_lo_v = (p2, p1) if bull else (p1, p2)
+    axis = (
+        f'<div class="lad-tick end" style="top:{y(hi):.3f}%"><b>{top_label}</b> {fmt_px(hi, decimals)}</div>'
+        f'<div class="lad-tick" style="top:{y(mid_hi_v):.3f}%">{fmt_px(mid_hi_v, decimals)}</div>'
+        f'<div class="lad-tick" style="top:{y(mid_lo_v):.3f}%">{fmt_px(mid_lo_v, decimals)}</div>'
+        f'<div class="lad-tick end" style="top:{y(lo):.3f}%"><b>{bot_label}</b> {fmt_px(lo, decimals)}</div>'
+    )
+    short_cls = "" if bull else " is-short"
+    return f'<div class="ladder{short_cls}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
+
+# ============================ HTTP-КЛИЕНТ ISS ============================
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 @st.cache_resource(show_spinner=False)
@@ -247,100 +330,10 @@ def _asset_code_candidates(asset, asset_type_ui):
         if alias and alias not in cands: cands.append(alias)
     return cands or [s_upper]
 
-def resolve_underlying_secid(asset_code, asset_type_ui):
-    if asset_type_ui == "Акция": return asset_code.upper()
-    if asset_type_ui == "Индекс":
-        return {"RTS": "RTSI", "MIX": "IMOEX"}.get(asset_code.upper(), asset_code.upper())
-    if asset_type_ui in ("Фьючерс", "Валюта", "Товар"):
-        url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
-        data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
-        if data is None: return None
-        try:
-            cols = data["securities"]["columns"]; rows = data["securities"]["data"]
-            df = pd.DataFrame(rows, columns=cols)
-            if "ASSETCODE" not in df.columns: return None
-            df = df[df["ASSETCODE"] == asset_code.upper()]
-            if df.empty: return None
-            today_str = date.today().isoformat()
-            if "LASTTRADEDATE" in df.columns:
-                df_live = df[df["LASTTRADEDATE"] >= today_str]
-                df = df_live if not df_live.empty else df
-                df = df.dropna(subset=["LASTTRADEDATE"]).sort_values("LASTTRADEDATE")
-            return df.iloc[0]["SECID"] if not df.empty else None
-        except Exception: return None
-    return asset_code.upper()
-
-# ============================ ЗОНЫ A/B ============================
-def zone_bands(a, b):
-    p1 = a + (b - a) / 3.0
-    p2 = a + 2.0 * (b - a) / 3.0
-    return p1, p2
-
-def determine_zone(price, a, b):
-    if price is None or a is None or b is None or a == b:
-        return None, None
-    p1, p2 = zone_bands(a, b)
-    lo, hi = min(a, b), max(a, b)
-    info = {"a": a, "b": b, "p1": p1, "p2": p2, "lo": lo, "hi": hi,
-            "dir": "BULL" if a < b else "BEAR"}
-    if price < lo or price > hi:
-        info["outside"] = "below" if price < lo else "above"
-        return None, info
-    info["outside"] = None
-    if a < b:
-        z = 1 if price <= p1 else (2 if price <= p2 else 3)
-    else:
-        z = 1 if price >= p1 else (2 if price >= p2 else 3)
-    return z, info
-
-def get_option_strategy(zone, direction):
-    return OPTION_STRATEGY.get((direction, zone), ("—", "Не определено"))
-
-def level_state(price, setup):
-    lvl, a, d = setup.get("level"), setup.get("a"), setup.get("dir")
-    if price is None or lvl is None or a is None or d is None:
-        return "none"
-    if d == "BULL":
-        if price < a: return "expired"
-        return "reached" if price <= lvl else "armed"
-    if price > a: return "expired"
-    return "reached" if price >= lvl else "armed"
-
-def zone_ladder_html(info, price, level, lvl_state, decimals):
-    lo, hi = info["lo"], info["hi"]
-    span = hi - lo
-    if span <= 0: return ""
-    def y(v): return max(0.0, min(100.0, (hi - v) / span * 100.0))
-    a, b, p1, p2 = info["a"], info["b"], info["p1"], info["p2"]
-    bull = a < b
-    def band(vf, vt, z):
-        top = y(max(vf, vt)); bot = y(min(vf, vt))
-        return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
-    bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
-    oor = info.get("outside") is not None
-    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
-    level_line = ""
-    if level is not None and lo <= level <= hi:
-        cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
-        bell = BELL if lvl_state == "reached" else ""
-        level_line = f'<div class="lad-level {cls}" style="top:{y(level):.3f}%"><span>{bell}</span></div>'
-    top_label = "B" if bull else "A"
-    bot_label = "A" if bull else "B"
-    mid_hi_v, mid_lo_v = (p2, p1) if bull else (p1, p2)
-    axis = (
-        f'<div class="lad-tick end" style="top:{y(hi):.3f}%"><b>{top_label}</b> {fmt_px(hi, decimals)}</div>'
-        f'<div class="lad-tick" style="top:{y(mid_hi_v):.3f}%">{fmt_px(mid_hi_v, decimals)}</div>'
-        f'<div class="lad-tick" style="top:{y(mid_lo_v):.3f}%">{fmt_px(mid_lo_v, decimals)}</div>'
-        f'<div class="lad-tick end" style="top:{y(lo):.3f}%"><b>{bot_label}</b> {fmt_px(lo, decimals)}</div>'
-    )
-    short_cls = "" if bull else " is-short"
-    return f'<div class="ladder{short_cls}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
-
 # ============================ GOOGLE SHEETS ============================
 @st.cache_data(ttl=900, show_spinner=False)
 def load_sheet_data():
-    deposit = 100_000.0
-    tmap = {}
+    deposit = 100_000.0; tmap = {}
     meta = {"ok": False, "error": None, "rows": 0, "ts": time.time()}
     tariff_name = ""
     try:
@@ -384,8 +377,7 @@ def load_sheet_data():
         t = str(cell(row, c_t) or "").strip().upper()
         if not t or _norm(t) in {"тикер", "ticker", "nan", "итого"}: continue
         cat = str(cell(row, c_cat) or "").strip()
-        a = parse_number(cell(row, c_a))
-        b = parse_number(cell(row, c_b))
+        a = parse_number(cell(row, c_a)); b = parse_number(cell(row, c_b))
         buy_level = parse_number(cell(row, c_buy))
         sell_level = parse_number(cell(row, c_sell))
         move = normalize_move(cell(row, c_m))
@@ -405,8 +397,7 @@ def load_sheet_data():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_option_commissions():
-    book = {}
-    meta = {"ok": False, "error": None, "ts": time.time()}
+    book = {}; meta = {"ok": False, "error": None, "ts": time.time()}
     try:
         raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
@@ -419,14 +410,10 @@ def load_option_commissions():
             for i, c in enumerate(cols):
                 if v in c: return i
         return None
-    c_name = find_col("название", "тариф", "name")
-    if c_name is None: c_name = 0
-    c_broker = find_col("брокер", "broker")
-    if c_broker is None: c_broker = 1
-    c_pct = find_col("комиссия", "%", "pct", "rate", "прем")
-    if c_pct is None: c_pct = 2
-    c_min = find_col("мин", "min")
-    if c_min is None: c_min = 3
+    c_name = find_col("название", "тариф", "name"); if c_name is None: c_name = 0
+    c_broker = find_col("брокер", "broker"); if c_broker is None: c_broker = 1
+    c_pct = find_col("комиссия", "%", "pct", "rate", "прем"); if c_pct is None: c_pct = 2
+    c_min = find_col("мин", "min"); if c_min is None: c_min = 3
     for _, row in raw.iterrows():
         name = str(row.iloc[c_name]).strip()
         if not name or name.lower() in {"nan", "none", ""}: continue
@@ -507,8 +494,7 @@ def fetch_series_info(asset, asset_type_ui, series_code):
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_optionboard(asset, asset_type_ui, series_code):
     board_data, used_type, used_code = None, None, None
-    tried = []
-    base_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
+    tried = []; base_type = ASSET_TYPE_MAP.get(asset_type_ui, "futures")
     for asset_code in _asset_code_candidates(asset, asset_type_ui):
         for at in [base_type, "share", "futures", "index", "currency", "commodity"]:
             key = (asset_code, at)
@@ -545,15 +531,14 @@ def fetch_series_overview(asset, asset_type_ui):
     for s in series_list:
         info = fetch_series_info(asset, asset_type_ui, s["code"])
         if not info: continue
-        ci = info.get("Опционы Call", {}) or {}
-        pi = info.get("Опционы Put", {}) or {}
+        ci = info.get("Опционы Call", {}) or {}; pi = info.get("Опционы Put", {}) or {}
         vol_rub = float(ci.get("Объем (руб.)", 0) or 0) + float(pi.get("Объем (руб.)", 0) or 0)
         vol_contr = float(ci.get("Контрактов", 0) or 0) + float(pi.get("Контрактов", 0) or 0)
         oi = float(ci.get("Открытых позиций", 0) or 0) + float(pi.get("Открытых позиций", 0) or 0)
         oi_ch = float(ci.get("ОИ изменение", 0) or 0) + float(pi.get("ОИ изменение", 0) or 0)
         stype = str(info.get("Тип серии", "—")).strip().upper()
-        m = {"WEEKLY": "W", "W": "W", "НЕДЕЛЬНАЯ": "W", "MONTHLY": "M", "M": "M",
-             "МЕСЯЧНАЯ": "M", "QUARTERLY": "Q", "Q": "Q", "КВАРТАЛЬНАЯ": "Q"}
+        m = {"WEEKLY": "W", "W": "W", "НЕДЕЛЬНАЯ": "W", "MONTHLY": "M",
+             "M": "M", "МЕСЯЧНАЯ": "M", "QUARTERLY": "Q", "Q": "Q", "КВАРТАЛЬНАЯ": "Q"}
         stype_short = m.get(stype, stype[:1] or "—")
         expiry = info.get("Дата исполнения", s.get("expiry", "—"))
         try:
@@ -638,7 +623,8 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
         d2 = d1 - sigma * sqrtT
         nd1 = 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
         nd2 = 0.5 * (1.0 + math.erf(d2 / math.sqrt(2.0)))
-        if opt_type == "call": return S * math.exp(-q * T) * nd1 - K * math.exp(-r * T) * nd2
+        if opt_type == "call":
+            return S * math.exp(-q * T) * nd1 - K * math.exp(-r * T) * nd2
         return K * math.exp(-r * T) * (1 - nd2) - S * math.exp(-q * T) * (1 - nd1)
     except Exception:
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
@@ -692,6 +678,39 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
             if abs(denom) > 1e-12:
                 be.append(float(prices[i - 1] + (prices[i] - prices[i - 1]) * (-pnl[i - 1]) / denom))
     return be
+
+# ============================ СВОДКА ============================
+def build_summary(tmap, prices):
+    out = []
+    for t, setups in tmap.items():
+        price = prices.get(t)
+        for s in setups:
+            if s.get("dir") is None: continue
+            z, info = determine_zone(price, s["a"], s["b"])
+            direction = s["dir"]
+            level = s.get("buy_level") if direction == "BULL" else s.get("sell_level")
+            act_short, act_full = get_option_strategy(z, direction) if z else ("—", "—")
+            out.append({
+                "ticker": t, "category": s.get("category", ""),
+                "dir": direction, "zone": z, "price": price,
+                "level": level, "act": act_short,
+                "state": level_state(price, {"level": level, "a": s["a"], "dir": direction}),
+                "a": s["a"], "b": s["b"], "move": s.get("move"),
+                "comment": s.get("comment", ""),
+            })
+    return out
+
+def sort_summary(items, mode):
+    rank = {"reached": 0, "armed": 1, "none": 2, "expired": 3}
+    if mode == "По тикеру": return sorted(items, key=lambda x: (x["ticker"], x["dir"]))
+    if mode == "По уровню":
+        def _k(x):
+            if x["state"] == "reached": return (0, 0.0, x["ticker"])
+            if x["state"] == "armed" and x.get("level") is not None and x.get("price"):
+                return (1, abs(x["price"] - x["level"]), x["ticker"])
+            return (2, float("inf"), x["ticker"])
+        return sorted(items, key=_k)
+    return sorted(items, key=lambda x: (rank.get(x["state"], 9), x["ticker"], x["dir"]))
 
 # ============================ CSS ============================
 APP_CSS = """
@@ -829,7 +848,7 @@ div[data-testid="stCheckbox"] label p{font-size:.68rem!important;}
 </style>
 """
 
-# ============================ ХЕЛПЕРЫ HTML ============================
+# ============================ HTML ХЕЛПЕРЫ ============================
 def html_app_title(level_cells):
     return (
         '<div class="app-title"><div style="flex:1;min-width:0;">'
@@ -923,39 +942,6 @@ def html_levels_block(setups, decimals):
         )
     return '<div class="ref">' + "".join(rows) + '</div>'
 
-# ============================ СВОДКА ============================
-def build_summary(tmap, prices):
-    out = []
-    for t, setups in tmap.items():
-        price = prices.get(t)
-        for s in setups:
-            if s.get("dir") is None: continue
-            z, info = determine_zone(price, s["a"], s["b"])
-            direction = s["dir"]
-            level = s.get("buy_level") if direction == "BULL" else s.get("sell_level")
-            act_short, act_full = get_option_strategy(z, direction) if z else ("—", "—")
-            out.append({
-                "ticker": t, "category": s.get("category", ""),
-                "dir": direction, "zone": z, "price": price,
-                "level": level, "act": act_short,
-                "state": level_state(price, {"level": level, "a": s["a"], "dir": direction}),
-                "a": s["a"], "b": s["b"], "move": s.get("move"),
-                "comment": s.get("comment", ""),
-            })
-    return out
-
-def sort_summary(items, mode):
-    rank = {"reached": 0, "armed": 1, "none": 2, "expired": 3}
-    if mode == "По тикеру": return sorted(items, key=lambda x: (x["ticker"], x["dir"]))
-    if mode == "По уровню":
-        def _k(x):
-            if x["state"] == "reached": return (0, 0.0, x["ticker"])
-            if x["state"] == "armed" and x.get("level") is not None and x.get("price"):
-                return (1, abs(x["price"] - x["level"]), x["ticker"])
-            return (2, float("inf"), x["ticker"])
-        return sorted(items, key=_k)
-    return sorted(items, key=lambda x: (rank.get(x["state"], 9), x["ticker"], x["dir"]))
-
 # ============================ СТРАНИЦА ============================
 st.set_page_config(page_title="Калькулятор опционов QCKSLVR TRADING",
                    layout="centered", initial_sidebar_state="collapsed")
@@ -965,6 +951,7 @@ if "cache_cleared_v1" not in st.session_state:
     st.cache_data.clear()
     st.session_state["cache_cleared_v1"] = True
 
+# ============================ ДАННЫЕ ============================
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
 option_comm_book, option_comm_meta = load_option_commissions()
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
@@ -979,13 +966,9 @@ if not sheet_tickers:
     st.warning("Таблица оповещений пуста или недоступна.")
     st.stop()
 
-ticker = st.selectbox("Тикер БА", sheet_tickers,
-                      key="side_ticker", label_visibility="collapsed")
+ticker = st.selectbox("Тикер БА", sheet_tickers, key="side_ticker", label_visibility="collapsed")
 dec = 2
 setups = sheet_map.get(ticker.upper(), [])
-default_category = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
-st.session_state["global_ticker"] = ticker.upper()
-st.session_state["global_category"] = default_category
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_prices(tmap):
@@ -1071,7 +1054,7 @@ with st.sidebar:
         acols = st.columns(min(3, len(setups)), gap="small")
         for i, s in enumerate(setups[:3]):
             dir_label = "🟩 BULL" if s.get("dir") == "BULL" else "🟥 BEAR"
-            label = f"{dir_label} {fmt_px(s['a'], dec)}"
+            label = f"{dir_label} {fmt_px(s["a"], dec)}"
             if acols[i].button(label, key=f"apply_ab_{ticker}_{i}", use_container_width=True):
                 st.session_state["_pending_setup"] = {"a": s.get("a"), "b": s.get("b")}
                 st.rerun()
@@ -1092,14 +1075,13 @@ with st.sidebar:
 
 # ============================ ЛЕСТНИЦА ЗОН + АЛЕРТЫ ============================
 if cur_price:
-    st.markdown(html_strip(fmt_px(cur_price, dec), ticker.upper(), default_category), unsafe_allow_html=True)
+    st.markdown(html_strip(fmt_px(cur_price, dec), ticker.upper(),
+                           setups[0].get("category", "—") if setups else "—"),
+                unsafe_allow_html=True)
 
 manual_ab = point_a is not None and point_b is not None and point_a != point_b
-# 🔧 ИНИЦИАЛИЗАЦИЯ ПЕРЕД УСЛОВИЕМ
 active_setup = None
-src_a = None
-src_b = None
-src_label = "A/B не заданы"
+src_a = None; src_b = None; src_label = "A/B не заданы"
 
 if manual_ab:
     src_a, src_b = float(point_a), float(point_b)
@@ -1107,11 +1089,10 @@ if manual_ab:
 else:
     for s in setups:
         if s.get("dir"):
-            active_setup = s
-            break
+            active_setup = s; break
     if active_setup:
         src_a, src_b = active_setup["a"], active_setup["b"]
-        src_label = f"Таблица · {active_setup['dir']}"
+        src_label = f"Таблица · {active_setup["dir"]}"
 
 cur_zone, cur_info = (determine_zone(cur_price, src_a, src_b) if src_a is not None else (None, None))
 cur_level, cur_lvl_state = None, "none"
@@ -1145,8 +1126,7 @@ if cur_price:
     for s in setups:
         direction = s.get("dir")
         if direction is None: continue
-        buy_lvl = s.get("buy_level")
-        sell_lvl = s.get("sell_level")
+        buy_lvl = s.get("buy_level"); sell_lvl = s.get("sell_level")
         if direction == "BULL" and buy_lvl is not None and cur_price <= buy_lvl:
             st.markdown(html_hit_banner("BULL", cur_price, buy_lvl, s.get("move"), s.get("comment"), dec),
                         unsafe_allow_html=True)
@@ -1160,7 +1140,7 @@ tab_calc, tab_board, tab_position, tab_alerts = st.tabs(["Калькулятор
 # ---------------------------- ВКЛАДКА 1: КАЛЬКУЛЯТОР ----------------------------
 with tab_calc:
     _asset_canon = ticker.upper()
-    _asset_type_ui = default_category
+    _asset_type_ui = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
 
     for _k, _v in (("calc_series_list", []), ("calc_selected_series", ""),
                    ("calc_selected_expiry", ""), ("calc_autoloaded_for", (None, None))):
@@ -1187,15 +1167,18 @@ with tab_calc:
         st.session_state.calc_selected_series = _selected["code"]
         st.session_state.calc_selected_expiry = _selected["expiry"]
 
-    # 🔧 ИСПРАВЛЕНИЕ: используем active_setup (без подчёркивания)
     if active_setup:
+        _a_str = fmt_px(active_setup.get("a"), dec)
+        _b_str = fmt_px(active_setup.get("b"), dec)
+        _buy_str = fmt_px(active_setup.get("buy_level"), dec)
+        _sell_str = fmt_px(active_setup.get("sell_level"), dec)
+        _dir_emoji = "🟩" if active_setup.get("dir") == "BULL" else "🟥"
         st.markdown(
             f"<div style='background:#E3E9FE;border-radius:8px;padding:8px 12px;"
             f"font-size:.85rem;color:#1E3A8A;margin-bottom:8px;font-family:var(--mono);'>"
-            f"<b>{DIR_EMOJI.get(active_setup.get('dir'), '')} {_asset_canon}</b> · {active_setup.get('dir')}<br>"
-            f"<b>A:</b> {fmt_px(active_setup.get('a'), dec)} · <b>B:</b> {fmt_px(active_setup.get('b'), dec)}<br>"
-            f"<b>Ур. покупок:</b> {fmt_px(active_setup.get('buy_level'), dec)} · "
-            f"<b>Ур. продаж:</b> {fmt_px(active_setup.get('sell_level'), dec)}</div>",
+            f"<b>{_dir_emoji} {_asset_canon}</b> · {active_setup.get("dir")}<br>"
+            f"<b>A:</b> {_a_str} · <b>B:</b> {_b_str}<br>"
+            f"<b>Ур. покупок:</b> {_buy_str} · <b>Ур. продаж:</b> {_sell_str}</div>",
             unsafe_allow_html=True)
     else:
         st.caption(f"Нет данных таблицы для {_asset_canon}")
@@ -1269,7 +1252,7 @@ with tab_board:
         if _k not in st.session_state: st.session_state[_k] = _v
 
     _board_asset = ticker.upper()
-    _board_cat = default_category
+    _board_cat = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
     _board_loaded_for = st.session_state.get("board_autoloaded_for", (None, None))
     _need_reload = _board_asset and (_board_asset, _board_cat) != _board_loaded_for
     if _need_reload and _board_asset:
@@ -1329,13 +1312,10 @@ with tab_board:
             try: board = fetch_optionboard(_board_asset, _board_cat, _active_series_code)
             except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
             if board:
-                calls = board.get("call") or []
-                puts = board.get("put") or []
+                calls = board.get("call") or []; puts = board.get("put") or []
                 central = board.get("central_strike")
                 strikes = sorted({c["strike"] for c in calls} | {p["strike"] for p in puts})
-                c_map = {c["strike"]: c for c in calls}
-                p_map = {p["strike"]: p for p in puts}
-
+                c_map = {c["strike"]: c for c in calls}; p_map = {p["strike"]: p for p in puts}
                 rows = []
                 for _k in strikes:
                     _c = c_map.get(_k, {}); _p = p_map.get(_k, {})
@@ -1352,21 +1332,18 @@ with tab_board:
                         "P_Tk": _p.get("secid", "—"),
                     })
                 df = pd.DataFrame(rows)
-
                 def _delta_color(delta):
                     if not isinstance(delta, (int, float)): return None
                     d = abs(delta)
                     if 0.25 <= d <= 0.45: return "#00c73c"
                     if (0.15 <= d < 0.25) or (0.45 < d <= 0.55): return "#f5c100"
                     return "#e63946"
-
                 def _bid_offer_color(price, theor, is_bid):
                     if not isinstance(price, (int, float)) or not isinstance(theor, (int, float)): return None
                     if price <= 0 or theor <= 0: return None
                     if is_bid and price > theor: return "#fb92f0"
                     if (not is_bid) and price < theor: return "#9c00ff"
                     return None
-
                 def style_row(row):
                     _strike = float(row["K"])
                     is_central = central is not None and abs(_strike - float(central)) < 0.01
@@ -1391,7 +1368,6 @@ with tab_board:
                                 if c: style = f"background-color:{c};color:white;font-weight:700"
                         styles.append(style)
                     return styles
-
                 column_display = {
                     "C_Tk": st.column_config.TextColumn("Тк", width=60),
                     "C_ρ": st.column_config.NumberColumn("ρ", width=55, format="%.2f"),
@@ -1430,8 +1406,7 @@ with tab_board:
                 try: points = fetch_volatility_graph(_board_asset, _active_series_code, _board_cat)
                 except Exception: points = []
                 if points:
-                    strikes_g = [p["strike"] for p in points]
-                    vols_g = [p["volatility"] for p in points]
+                    strikes_g = [p["strike"] for p in points]; vols_g = [p["volatility"] for p in points]
                     fig = go.Figure()
                     fig.add_trace(go.Scatter(x=strikes_g, y=vols_g, mode="lines+markers",
                                              line=dict(color="#2c7da0", width=2),
@@ -1453,7 +1428,7 @@ with tab_position:
     if "positions" not in st.session_state: st.session_state.positions = []
 
     _asset_now = ticker.upper()
-    _atype_now = default_category
+    _atype_now = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
     _series_now = st.session_state.get("board_series_code", "")
     _expiry_now = st.session_state.get("board_expiry", "")
 
@@ -1469,23 +1444,11 @@ with tab_position:
         try: board = fetch_optionboard(_asset_now, _atype_now, _series_now)
         except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
         if board:
-            calls = board.get("call") or []
-            puts = board.get("put") or []
+            calls = board.get("call") or []; puts = board.get("put") or []
             central = board.get("central_strike")
             c_map = {c["strike"]: c for c in calls if c.get("strike") is not None}
             p_map = {p["strike"]: p for p in puts if p.get("strike") is not None}
             all_strikes = sorted(set(c_map.keys()) | set(p_map.keys()))
-
-            def _get_board_price(_strike, _opt_type, _side, _c_map, _p_map):
-                if _strike is None: return 0.0
-                src = _c_map if _opt_type == "Call" else _p_map
-                row = src.get(_strike, {})
-                if not row: return 0.0
-                v = row.get("offer") if _side == "Buy" else row.get("bid")
-                if v is None or v <= 0: v = row.get("theorprice")
-                if v is None or v <= 0: v = row.get("last")
-                try: return float(v) if v and v > 0 else 0.0
-                except Exception: return 0.0
 
             with st.form("add_position_form", clear_on_submit=False):
                 _f1c1, _f1c2 = st.columns(2)
@@ -1494,7 +1457,6 @@ with tab_position:
                 with _f1c2:
                     side_ui = st.selectbox("Направление", ["Покупка", "Продажа"], key="form_side")
                     side = "Buy" if side_ui == "Покупка" else "Sell"
-
                 _f2c1, _f2c2 = st.columns(2)
                 with _f2c1:
                     default_idx = 0
@@ -1504,51 +1466,63 @@ with tab_position:
                     chosen_strike = st.selectbox("Страйк", all_strikes, index=default_idx, key="form_strike")
                 with _f2c2:
                     qty_input = st.number_input("Кол-во", min_value=1, value=1, step=1, key="form_qty")
-
                 ref_opt = (c_map.get(chosen_strike, {}) if opt_type == "Call" else p_map.get(chosen_strike, {}))
-                _auto_price = _get_board_price(chosen_strike, opt_type, side, c_map, p_map)
+                _auto_price = 0.0
+                if chosen_strike is not None:
+                    _src = c_map if opt_type == "Call" else p_map
+                    _row = _src.get(chosen_strike, {})
+                    _v = _row.get("offer") if side == "Buy" else _row.get("bid")
+                    if _v is None or _v <= 0: _v = _row.get("theorprice")
+                    if _v is None or _v <= 0: _v = _row.get("last")
+                    try: _auto_price = float(_v) if _v and _v > 0 else 0.0
+                    except Exception: _auto_price = 0.0
                 _f4c1, _f4c2 = st.columns(2)
                 with _f4c1:
                     price_input = st.number_input("Цена, ₽ (0 = авто)", min_value=0.0, value=0.0,
                                                   step=0.01, format="%.4f", key="form_price")
                 with _f4c2:
                     st.text_input("Тикер", value=ref_opt.get("secid", "—"), disabled=True, key="form_ticker_disp")
-
                 use_auto_price = True
-                if _auto_price > 0:
+                if chosen_strike is not None and _auto_price > 0:
+                    _sign = "+" if side == "Buy" else "-"
+                    _letter = "C" if opt_type == "Call" else "P"
+                    _k_str = str(int(chosen_strike)) if float(chosen_strike).is_integer() else f"{chosen_strike:.2f}"
+                    _label = f"{_sign}{_letter}{_k_str} {_auto_price:.4f}".replace(".", ",")
                     st.markdown(
                         f"<div style='background:#E3E9FE;border-radius:8px;padding:5px 9px;"
                         f"font-size:.75rem;color:#1E3A8A;margin:4px 0;font-family:var(--mono);'>"
-                        f"Цена из доски: <b>{_auto_price:.4f} ₽</b> ({'покупка' if side=='Buy' else 'продажа'})</div>",
+                        f"Цена из доски: <b>{_label} ₽</b> ({'покупка' if side=='Buy' else 'продажа'})</div>",
                         unsafe_allow_html=True)
                     use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
-
                 submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
                 if submitted:
-                    final_pos_price = None
-                    if use_auto_price and _auto_price > 0:
-                        final_pos_price = float(_auto_price)
-                    if final_pos_price is None and price_input > 0:
-                        final_pos_price = float(price_input)
-                    if final_pos_price is None or final_pos_price <= 0:
-                        st.error("Укажите цену > 0.")
+                    if chosen_strike is None:
+                        st.error("Укажите страйк.")
                     else:
-                        signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                        st.session_state.positions.append({
-                            "_id": _new_position_id(), "Тип инструмента": "Опцион",
-                            "Опцион": opt_type, "Направление": side, "Страйк": chosen_strike,
-                            "Эксп.": _expiry_now, "Тикер": ref_opt.get("secid", "—"),
-                            "Кол-во": signed_qty, "Цена": float(final_pos_price),
-                            "Теор.цена": float(ref_opt.get("theorprice") or 0),
-                            "Дельта": ref_opt.get("delta"), "Гамма": ref_opt.get("gamma"),
-                            "Вега": ref_opt.get("vega"), "Тета": ref_opt.get("theta"),
-                            "Ро": ref_opt.get("rho"), "visible": True,
-                            "_vol": float(ref_opt.get("volatility") or 20.0),
-                            "_r": 0.0, "_q": 0.0,
-                            "_series_code": _series_now, "_asset": _asset_now, "_atype": _atype_now,
-                        })
-                        st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f} ₽")
-                        st.rerun()
+                        final_pos_price = None; _src_label = ""
+                        if use_auto_price and _auto_price > 0:
+                            final_pos_price = float(_auto_price); _src_label = " (из доски)"
+                        if final_pos_price is None and price_input > 0:
+                            final_pos_price = float(price_input); _src_label = " (ручная)"
+                        if final_pos_price is None or final_pos_price <= 0:
+                            st.error("Укажите цену > 0.")
+                        else:
+                            signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
+                            st.session_state.positions.append({
+                                "_id": _new_position_id(), "Тип инструмента": "Опцион",
+                                "Опцион": opt_type, "Направление": side, "Страйк": chosen_strike,
+                                "Эксп.": _expiry_now, "Тикер": ref_opt.get("secid", "—"),
+                                "Кол-во": signed_qty, "Цена": float(final_pos_price),
+                                "Теор.цена": float(ref_opt.get("theorprice") or 0),
+                                "Дельта": ref_opt.get("delta"), "Гамма": ref_opt.get("gamma"),
+                                "Вега": ref_opt.get("vega"), "Тета": ref_opt.get("theta"),
+                                "Ро": ref_opt.get("rho"), "visible": True,
+                                "_vol": float(ref_opt.get("volatility") or 20.0),
+                                "_r": 0.0, "_q": 0.0,
+                                "_series_code": _series_now, "_asset": _asset_now, "_atype": _atype_now,
+                            })
+                            st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f}₽{_src_label}")
+                            st.rerun()
 
     st.markdown("**📋 Текущие позиции**")
     if not st.session_state.positions:
@@ -1556,7 +1530,6 @@ with tab_position:
     else:
         def _calc_comm(premium):
             return calc_commission(premium, pct=comm_pct_opt, min_comm=comm_min_opt)
-
         _pos_rows = []
         for _idx, p in enumerate(st.session_state.positions):
             _q = int(p.get("Кол-во", 0)); _pr = float(p.get("Цена", 0)); _th = float(p.get("Теор.цена") or 0)
@@ -1566,6 +1539,7 @@ with tab_position:
             except Exception: pass
             _pos_rows.append({
                 "_id": p.get("_id"), "_idx": _idx, "☑": False,
+                "👁": "👁" if p.get("visible", True) else "🚫",
                 "О": p.get("Опцион", "—"), "K": p.get("Страйк"), "Эксп.": _exp_disp,
                 "Тикер": p.get("Тикер", "—"), "Кол-во": _q, "Цена": round(_pr, 4),
                 "Теор": round(_th, 4), "P&L": round(_pl, 2),
@@ -1579,6 +1553,7 @@ with tab_position:
             height=min(120 + 32 * len(_df_pos), 380), num_rows="fixed",
             column_config={
                 "☑": st.column_config.CheckboxColumn("☑", width="small"),
+                "👁": st.column_config.TextColumn("👁", width="small"),
                 "О": st.column_config.TextColumn("О", width="small"),
                 "K": st.column_config.NumberColumn("K", width="small", format="%.0f"),
                 "Эксп.": st.column_config.TextColumn("Эксп.", width="small"),
@@ -1594,7 +1569,7 @@ with tab_position:
                 "ρ": st.column_config.NumberColumn("ρ", width="small", format="%.2f"),
                 "Ком.": st.column_config.NumberColumn("Ком.", width="small", format="%.4f"),
             },
-            disabled=["О", "K", "Эксп.", "Тикер", "Теор", "P&L", "Δ", "Γ", "ν", "Θ", "ρ", "Ком."])
+            disabled=["О", "K", "Эксп.", "Тикер", "Теор", "P&L", "Δ", "Γ", "ν", "Θ", "ρ", "Ком.", "👁"])
         _apply_changes = False
         if _edited is not None and len(_edited) == len(_pos_rows):
             _to_remove = []
@@ -1609,7 +1584,6 @@ with tab_position:
             if _to_remove:
                 for _rm in sorted(_to_remove, reverse=True): st.session_state.positions.pop(_rm)
             if _apply_changes: st.rerun()
-
         _btn_r1, _btn_r2 = st.columns(2)
         with _btn_r1:
             if st.button("🔄 Обновить из доски", use_container_width=True, key="positions_refresh_btn"):
@@ -1632,9 +1606,7 @@ with tab_position:
         with _btn_r2:
             if st.button("🗑 Очистить всё", use_container_width=True, key="positions_clear_all"):
                 st.session_state.positions = []; st.rerun()
-
-        _tot_pnl = _tot_delta = _tot_gamma = 0.0
-        _tot_vega = _tot_theta = 0.0
+        _tot_pnl = _tot_delta = _tot_gamma = 0.0; _tot_vega = _tot_theta = 0.0
         for p in st.session_state.positions:
             _q = int(p.get("Кол-во", 0)); _pr = float(p.get("Цена", 0)); _th = float(p.get("Теор.цена") or 0)
             _c = _calc_comm(_pr)
@@ -1674,10 +1646,8 @@ with tab_position:
             if F_current: _range_pts.append(F_current)
             s_min = min(_range_pts) * 0.85; s_max = max(_range_pts) * 1.15
             S_arr = np.linspace(s_min, s_max, 400)
-
             def _comm(premium):
                 return calc_commission(premium, pct=comm_pct_opt, min_comm=comm_min_opt)
-
             pnl_arr = compute_payoff(payoff_positions, S_arr, comm_func=_comm, anchor_expiry=_anchor_str)
             be_points = find_breakevens(payoff_positions, s_min, s_max, comm_func=_comm, anchor_expiry=_anchor_str)
             fig_pf = go.Figure()
@@ -1721,19 +1691,16 @@ with tab_position:
         _secid_ch = resolve_underlying_secid(_asset_now, _atype_now) or _asset_now
         _df_d1 = fetch_bars(_secid_ch, interval=24, days=180, engine=_eng, market=_mkt)
         _df_h1 = fetch_bars(_secid_ch, interval=60, days=25, engine=_eng, market=_mkt)
-
-        def _comm_chart(premium, _instr):
-            return calc_commission(premium, pct=comm_pct_opt, min_comm=comm_min_opt)
-
-        _positions_for_chart = [
-            p for p in st.session_state.get("positions", [])
-            if p.get("visible", True)
-            and (p.get("_asset") or _asset_now) == _asset_now
-            and (p.get("_atype") or _atype_now) == _atype_now
-        ]
+        _current_price_ch = cur_price
         for _df, _title, _key in ((_df_d1, f"D1 — {_asset_now}", "chart_d1_tab"),
                                   (_df_h1, f"H1 — {_asset_now}", "chart_h1_tab")):
             if _df is None or _df.empty: continue
+            _positions_for_chart = [
+                p for p in st.session_state.get("positions", [])
+                if p.get("visible", True)
+                and (p.get("_asset") or _asset_now) == _asset_now
+                and (p.get("_atype") or _atype_now) == _atype_now
+            ]
             fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
                                 row_heights=[0.75, 0.25], specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
             fig.add_trace(go.Ohlc(x=_df["begin"], open=_df["open"], high=_df["high"], low=_df["low"],
@@ -1755,8 +1722,8 @@ with tab_position:
                                  row=1, col=1, showspikes=False, fixedrange=True)
                 fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
                                  gridcolor="rgba(0,0,0,0.05)", row=2, col=1, showspikes=False, fixedrange=True)
-            if cur_price:
-                fig.add_hline(y=cur_price, line=dict(color="#1D4ED8", width=2, dash="dash"), row=1, col=1)
+            if _current_price_ch:
+                fig.add_hline(y=_current_price_ch, line=dict(color="#1D4ED8", width=2, dash="dash"), row=1, col=1)
             st.plotly_chart(fig, use_container_width=True, key=_key,
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False, "responsive": True})
@@ -1771,7 +1738,7 @@ with tab_alerts:
     _ctrl1, _ctrl2 = st.columns([1, 1])
     with _ctrl1:
         if st.button("🔄 Обновить", use_container_width=True, type="primary", key="alerts_manual_refresh"):
-            st.cache_data.clear(); st.session_state.alerts_loaded_at = None; st.rerun()
+            st.cache_data.clear(); st.rerun()
     with _ctrl2:
         _view_mode = st.radio("Вид", ["Карточки", "Таблица"],
                               index=0 if st.session_state.alerts_view_mode == "Карточки" else 1,
@@ -1808,11 +1775,18 @@ with tab_alerts:
                 _comment = str(_row.get("Комментарий", "")).strip()
                 _last = None
                 try:
-                    _secid = resolve_underlying_secid(_ticker.upper(), _category)
-                    if _secid:
-                        _eng, _mkt = _get_engine_market(_category)
-                        _last = get_last_close_price(_secid, _eng, _mkt)
+                    _secid_alert = resolve_underlying_secid(_ticker.upper(), _category)
+                    if _secid_alert:
+                        _eng_alert, _mkt_alert = _get_engine_market(_category)
+                        _last = get_last_close_price(_secid_alert, _eng_alert, _mkt_alert)
                 except Exception: pass
+                if _last is None:
+                    try:
+                        _secid_alert = resolve_underlying_secid(_ticker.upper(), _category)
+                        if _secid_alert:
+                            _info_fb = fetch_last_price_from_iss(_secid_alert, _category)
+                            if _info_fb and _info_fb.get("last"): _last = float(_info_fb["last"])
+                    except Exception: pass
                 if _last and _last > 0 and _lvl_buy is not None and _lvl_sell is not None:
                     _buy_dev = (_lvl_buy - _last) / _last * 100.0
                     _sell_dev = (_lvl_sell - _last) / _last * 100.0
@@ -1830,14 +1804,3 @@ with tab_alerts:
             _n_total = len(_rows_out)
             _n_quotes = sum(1 for _r in _rows_out if _r["market_price"])
             _n_buy = sum(1 for _r in _rows_out if _r["buy_active"])
-            _n_sell = sum(1 for _r in _rows_out if _r["sell_active"])
-            _s1, _s2, _s3, _s4 = st.columns(4)
-            with _s1: st.metric("Всего", _n_total)
-            with _s2: st.metric("Цены", _n_quotes)
-            with _s3: st.metric("Покупка", _n_buy)
-            with _s4: st.metric("Продажа", _n_sell)
-
-            if st.session_state.alerts_view_mode == "Карточки":
-                for _r in _rows_out:
-                    _dir_html = f'<span style="font-size:.6rem;color:#5a6b78;">{"🟩 BULL" if _r.get("dir")=="BULL" else "🟥 BEAR" if _r.get("dir")=="BEAR" else ""}</span>'
-                    _move_html = f'<span style="font-size:.6rem;color:#5a6b78;"
