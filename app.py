@@ -18,7 +18,7 @@ from io import BytesIO
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-# 🔧 1. Отключаем предупреждения о небезопасных запросах (из-за отключения проверки SSL)
+# 🔧 1. Отключаем предупреждения о небезопасных запросах (SSL)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 st.set_page_config(
@@ -36,94 +36,30 @@ if "cache_cleared_v7" not in st.session_state:
 # ==================================================================
 st.markdown("""
 <style>
-.block-container {
-    padding-top: 0.3rem !important;
-    padding-bottom: 1rem !important;
-    padding-left: 0.35rem !important;
-    padding-right: 0.35rem !important;
-    max-width: 100% !important;
-}
-[data-testid="stAppViewContainer"] > .main {
-    overflow-x: hidden !important;
-}
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
-header[data-testid="stHeader"] {display: none;}
+.block-container { padding-top: 0.3rem !important; padding-bottom: 1rem !important; padding-left: 0.35rem !important; padding-right: 0.35rem !important; max-width: 100% !important; }
+[data-testid="stAppViewContainer"] > .main { overflow-x: hidden !important; }
+#MainMenu {visibility: hidden;} footer {visibility: hidden;} header[data-testid="stHeader"] {display: none;}
 h1 {font-size: 1.05rem !important; margin: 0.1rem 0 0.35rem 0 !important; padding: 0 !important;}
 h2 {font-size: 0.98rem !important; margin: 0.15rem 0 0.3rem 0 !important;}
 h3 {font-size: 0.9rem !important; margin: 0.15rem 0 0.25rem 0 !important;}
 p, label, .stMarkdown {font-size: 0.82rem;}
-div[data-testid="stTabs"] > div:first-child {
-    overflow-x: auto !important;
-    flex-wrap: nowrap !important;
-    scrollbar-width: none;
-    gap: 1px;
-    padding-bottom: 1px;
-}
+div[data-testid="stTabs"] > div:first-child { overflow-x: auto !important; flex-wrap: nowrap !important; scrollbar-width: none; gap: 1px; padding-bottom: 1px; }
 div[data-testid="stTabs"] > div:first-child::-webkit-scrollbar {display: none;}
-div[data-testid="stTabs"] button[role="tab"] {
-    padding: 4px 6px !important;
-    font-size: 0.68rem !important;
-    white-space: nowrap;
-    min-height: 28px;
-    line-height: 1.1;
-}
+div[data-testid="stTabs"] button[role="tab"] { padding: 4px 6px !important; font-size: 0.68rem !important; white-space: nowrap; min-height: 28px; line-height: 1.1; }
 div[data-testid="stHorizontalBlock"] {gap: 0.25rem !important;}
-div[data-testid="stTextInput"] input,
-div[data-testid="stNumberInput"] input,
-div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
-    font-size: 14px !important;
-    min-height: 30px !important;
-    padding: 2px 6px !important;
-}
-div[data-testid="stDateInput"] input {
-    font-size: 14px !important;
-    min-height: 30px !important;
-    padding: 2px 6px !important;
-}
-div[data-testid="stNumberInput"] button {
-    min-height: 30px !important;
-    padding: 0 4px !important;
-}
-div[data-testid="stButton"] > button,
-div[data-testid="stDownloadButton"] > button,
-div[data-testid="stFormSubmitButton"] > button,
-div[data-testid="stPopover"] > button {
-    min-height: 30px !important;
-    font-size: 0.75rem !important;
-    padding: 2px 8px !important;
-}
+div[data-testid="stTextInput"] input, div[data-testid="stNumberInput"] input, div[data-testid="stSelectbox"] div[data-baseweb="select"] > div { font-size: 14px !important; min-height: 30px !important; padding: 2px 6px !important; }
+div[data-testid="stDateInput"] input { font-size: 14px !important; min-height: 30px !important; padding: 2px 6px !important; }
+div[data-testid="stNumberInput"] button { min-height: 30px !important; padding: 0 4px !important; }
+div[data-testid="stButton"] > button, div[data-testid="stDownloadButton"] > button, div[data-testid="stFormSubmitButton"] > button, div[data-testid="stPopover"] > button { min-height: 30px !important; font-size: 0.75rem !important; padding: 2px 8px !important; }
 div[data-testid="stMetric"] > div {padding: 3px 5px !important;}
 div[data-testid="stMetricValue"] {font-size: 0.9rem !important;}
 div[data-testid="stMetricLabel"] {font-size: 0.62rem !important;}
 details {margin-bottom: 0.2rem;}
-div[data-testid="stExpander"] > details > summary {
-    padding: 4px 8px !important;
-    font-size: 0.78rem;
-    min-height: 30px;
-}
-div[data-testid="stDataEditor"] td,
-div[data-testid="stDataEditor"] th,
-div[data-testid="stDataFrame"] td,
-div[data-testid="stDataFrame"] th,
-div[data-testid="stDataEditor"] [role="gridcell"],
-div[data-testid="stDataFrame"] [role="gridcell"] {
-    text-align: center !important;
-    justify-content: center !important;
-}
-div[data-testid="stDataEditor"] td input,
-div[data-testid="stDataEditor"] [role="gridcell"] input {
-    text-align: center !important;
-}
-[data-testid="stForm"] {
-    border: 1px solid #cfdfe9 !important;
-    border-radius: 10px !important;
-    padding: 6px 8px !important;
-}
-[data-testid="stForm"] label {
-    font-size: 0.68rem !important;
-    margin-bottom: 1px !important;
-}
+div[data-testid="stExpander"] > details > summary { padding: 4px 8px !important; font-size: 0.78rem; min-height: 30px; }
+div[data-testid="stDataEditor"] td, div[data-testid="stDataEditor"] th, div[data-testid="stDataFrame"] td, div[data-testid="stDataFrame"] th, div[data-testid="stDataEditor"] [role="gridcell"], div[data-testid="stDataFrame"] [role="gridcell"] { text-align: center !important; justify-content: center !important; }
+div[data-testid="stDataEditor"] td input, div[data-testid="stDataEditor"] [role="gridcell"] input { text-align: center !important; }
+[data-testid="stForm"] { border: 1px solid #cfdfe9 !important; border-radius: 10px !important; padding: 6px 8px !important; }
+[data-testid="stForm"] label { font-size: 0.68rem !important; margin-bottom: 1px !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -151,7 +87,6 @@ DEFAULT_COMM_OPTIONS_PCT = 3.0
 DEFAULT_COMM_OPTIONS_MIN = 0.02
 DEFAULT_COMM_FUTURES_PCT = 0.1
 DEFAULT_COMM_STOCKS_PCT  = 0.3
-
 ALERTS_SHEET_URL = (
     "https://docs.google.com/spreadsheets/d/e/"
     "2PACX-1vRKISFld2M8tFEEE1o1Fo5nQgHP6qMmOFu57JDmi-t-Y4Xj67N5SQP9uQ02JW2Ixyd663zewMYY1hfx"
@@ -1528,7 +1463,6 @@ def _render_calc_tab():
         st.error(f"Не удалось прочитать index.html: {e}")
         return
     
-    # Ищем плейсхолдер с допуском любых пробелов: /* __INJECT_PLACEHOLDER__ */ { }
     placeholder_pattern = r"/\*\s*__INJECT_PLACEHOLDER__\s*\*/\s*\{\s*\}"
     if not re.search(placeholder_pattern, calc_html):
         st.warning("⚠ В index.html не найден плейсхолдер `/*__INJECT_PLACEHOLDER__*/{}`. Проверьте файл index.html")
@@ -1830,6 +1764,7 @@ def _render_position_tab():
                 st.error(f"Не удалось загрузить доску: {e}")
                 board = None
                 
+            # 🔧 6. ИСПРАВЛЕНИЕ NAMEERROR: Весь блок формы и проверки submitted строго внутри if board:
             if board:
                 calls = board.get('call') or []
                 puts = board.get('put') or []
@@ -1917,135 +1852,29 @@ def _render_position_tab():
                             st.markdown(f"<div style='background:#eef6fb;border-radius:8px;padding:5px 9px;font-size:.75rem;color:#1c5a7a;margin:4px 0;'>Цена из доски: <b style='font-family:Consolas;font-size:.85rem;'>{_label}</b></div>", unsafe_allow_html=True)
                             use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
                             
+                    # 🔧 Переменная submitted определяется строго внутри формы
                     submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
-if submitted:
-                        # --- Фьючерс ---
+                    
+                    # 🔧 Проверка submitted также строго внутри формы
+                    if submitted:
                         if instrument_type == "Фьючерс":
                             _und_secid = _futures_secid_form or asset_now
                             _fut_info = fetch_futures_info_iss(_und_secid) or {}
                             _last_price = _fut_info.get("last")
                             _fut_exp = _fut_info.get("expiration") or expiry_now_form
-                            final_price = float(price_input) if price_input > 0 else (
-                                float(_last_price) if _last_price else 0.0
-                            )
+                            final_price = float(price_input) if price_input > 0 else (float(_last_price) if _last_price else 0.0)
                             if final_price > 0:
                                 signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                                _pos = {
-                                    "_id": _new_position_id(),
-                                    "Конструкция": "Без названия",
-                                    "Тип инструмента": "Фьючерс",
-                                    "Опцион": "БА",
-                                    "Направление": side,
-                                    "Страйк": None,
-                                    "Эксп.": _fut_exp,
-                                    "Тикер": _und_secid,
-                                    "Кол-во": signed_qty,
-                                    "Цена": float(final_price),
-                                    "Теор.цена": float(_last_price) if _last_price else float(final_price),
-                                    "Дельта": None, "Гамма": None,
-                                    "Вега": None, "Тета": None, "Ро": None,
-                                    "visible": True,
-                                }
+                                _pos = {"_id": _new_position_id(), "Конструкция": "Без названия", "Тип инструмента": "Фьючерс", "Опцион": "БА", "Направление": side, "Страйк": None, "Эксп.": _fut_exp, "Тикер": _und_secid, "Кол-во": signed_qty, "Цена": float(final_price), "Теор.цена": float(_last_price) if _last_price else float(final_price), "Дельта": None, "Гамма": None, "Вега": None, "Тета": None, "Ро": None, "visible": True}
                                 _pos = apply_parity_delta(_pos)
                                 st.session_state.positions.append(_pos)
                                 st.rerun()
                             else:
                                 st.error("Не удалось определить цену фьючерса.")
-                        
-                        # --- Акция / Индекс ---
+                                
                         elif instrument_type in ("Акция", "Индекс"):
                             _und_secid = resolve_underlying_secid(asset_now, asset_type_ui_now)
                             _ba_info = fetch_ba_iss_info(_und_secid, asset_type_ui_now) or {}
                             _last_price = _ba_info.get("last")
-                            final_price = float(price_input) if price_input > 0 else (
-                                float(_last_price) if _last_price else 0.0
-                            )
-                            if final_price > 0:
-                                signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                                _pos = {
-                                    "_id": _new_position_id(),
-                                    "Конструкция": "Без названия",
-                                    "Тип инструмента": instrument_type,
-                                    "Опцион": "БА",
-                                    "Направление": side,
-                                    "Страйк": None,
-                                    "Эксп.": "—",
-                                    "Тикер": _und_secid or '—',
-                                    "Кол-во": signed_qty,
-                                    "Цена": float(final_price),
-                                    "Теор.цена": float(_last_price) if _last_price else float(final_price),
-                                    "Дельта": None, "Гамма": None,
-                                    "Вега": None, "Тета": None, "Ро": None,
-                                    "visible": True,
-                                }
-                                _pos = apply_parity_delta(_pos)
-                                st.session_state.positions.append(_pos)
-                                st.rerun()
-                            else:
-                                st.error("Не удалось определить цену БА.")
-                        
-                        # --- Опцион ---
-                        else:
-                            if chosen_strike is None:
-                                st.error("Укажите страйк.")
-                            else:
-                                _sel_series_code = chosen_series_code or _series_now
-                                if _sel_series_code != _series_now:
-                                    try:
-                                        _board_sel = fetch_optionboard(asset_now, asset_type_ui_now, _sel_series_code)
-                                        _calls_sel = _board_sel.get('call') or []
-                                        _puts_sel = _board_sel.get('put') or []
-                                        _c_map_sel = {c['strike']: c for c in _calls_sel if c.get('strike') is not None}
-                                        _p_map_sel = {p['strike']: p for p in _puts_sel if p.get('strike') is not None}
-                                    except Exception:
-                                        _c_map_sel = c_map
-                                        _p_map_sel = p_map
-                                else:
-                                    _c_map_sel = c_map
-                                    _p_map_sel = p_map
-                                
-                                ref = _c_map_sel.get(chosen_strike, {}) if opt_type == "Call" else _p_map_sel.get(chosen_strike, {})
-                                final_pos_price = None
-                                _src_label = ""
-                                
-                                if use_auto_price:
-                                    _auto_p_sel = _get_board_price(chosen_strike, opt_type, side, _c_map_sel, _p_map_sel)
-                                    if _auto_p_sel > 0:
-                                        final_pos_price = float(_auto_p_sel)
-                                        _src_label = " (из доски)"
-                                
-                                if final_pos_price is None and price_input > 0:
-                                    final_pos_price = float(price_input)
-                                    _src_label = " (ручная)"
-                                
-                                if final_pos_price is None or final_pos_price <= 0:
-                                    st.error("Укажите цену > 0.")
-                                else:
-                                    signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                                    st.session_state.positions.append({
-                                        "_id": _new_position_id(),
-                                        "Конструкция": "Без названия",
-                                        "Тип инструмента": "Опцион",
-                                        "Опцион": opt_type,
-                                        "Направление": side,
-                                        "Страйк": chosen_strike,
-                                        "Эксп.": expiry_now_form,
-                                        "Тикер": ref.get('secid', '—'),
-                                        "Кол-во": signed_qty,
-                                        "Цена": float(final_pos_price),
-                                        "Теор.цена": float(ref.get('theorprice') or 0),
-                                        "Дельта": ref.get('delta'),
-                                        "Гамма": ref.get('gamma'),
-                                        "Вега": ref.get('vega'),
-                                        "Тета": ref.get('theta'),
-                                        "Ро": ref.get('rho'),
-                                        "visible": True,
-                                        "_vol": float(ref.get('volatility') or 20.0),
-                                        "_r": float(st.session_state.get("_calc_riskfree", 0.0) or 0.0),
-                                        "_q": float(st.session_state.get("_calc_dividend", 0.0) or 0.0),
-                                        "_series_code": _sel_series_code,
-                                        "_asset": asset_now,
-                                        "_atype": asset_type_ui_now,
-                                    })
-                                    st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f}₽{_src_label}")
-                                    st.rerun()
+                            final_price = float(price_input) if price_input > 0 else (float(_last_price) if _last_price else 0.0)
+                            if fina
