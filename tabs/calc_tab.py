@@ -1,4 +1,5 @@
 # tabs/calc_tab.py — Вкладка «Калькулятор»
+
 import hashlib
 import json
 import re
@@ -7,10 +8,12 @@ from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
 
+# 🔧 ИСПРАВЛЕНИЕ: правильные импорты из разных модулей
 from data_loaders import (fetch_optionseries, fetch_optionboard,
-                          get_last_close_price, get_risk_free_rate_for_expiry,
-                          get_dividend_yield_for_ticker)
-from utils import format_series_label, _get_engine_market
+                          get_last_close_price)
+from utils import (format_series_label, _get_engine_market,
+                   get_risk_free_rate_for_expiry,
+                   get_dividend_yield_for_ticker)
 
 
 def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
@@ -85,7 +88,7 @@ def render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying
         "strikes": [], "central_strike": None,
         "expiry": st.session_state.calc_selected_expiry or "",
         "series_code": st.session_state.calc_selected_series or "",
-        "rf_buy": 0.0, "rf_sell": 0.0, "div_buy": 0.0, "div_sell": 0.0,
+        "rf_buy": None, "rf_sell": None, "div_buy": None, "div_sell": None,
         "vol_buy": 30.0, "vol_sell": 30.0,
         "alerts": {"ticker": _asset_canon,
                    "buy": _levels.get("buy") if _levels.get("found") else None,
