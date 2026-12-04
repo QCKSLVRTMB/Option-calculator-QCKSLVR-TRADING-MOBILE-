@@ -1,4 +1,4 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff
+# utils.py — утилиты, форматы, зоны A/B, payoff, комиссии
 from __future__ import annotations
 import math
 import re
@@ -16,6 +16,15 @@ ASSET_TYPE_MAP = {
 
 DEFAULT_COMM_OPTIONS_PCT = 3.0
 DEFAULT_COMM_OPTIONS_MIN = 20.0
+
+# 🔧 ЛОТНОСТЬ по категориям (MOEX)
+LOT_SIZES = {
+    "Акция": 10,    # опционы на акции — 10 акций в лоте
+    "Фьючерс": 1,
+    "Валюта": 1,
+    "Товар": 1,
+    "Индекс": 1,
+}
 
 BELL = "🔔"
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
@@ -50,15 +59,6 @@ MOEX_INSTRUMENTS = {
                  "MIX": ("Фьючерс", "МосБиржи")},
     "Валюты": {"Si": ("Валюта", "USD/RUB"), "Eu": ("Валюта", "EUR/RUB")},
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
-}
-
-# Лотность по категориям
-LOT_SIZES = {
-    "Акция": 10,
-    "Фьючерс": 1,
-    "Валюта": 1,
-    "Товар": 1,
-    "Индекс": 1,
 }
 
 # ── Форматы ──
@@ -290,7 +290,7 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
     short_cls = "" if bull else " is-short"
     return f'<div class="ladder{short_cls}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
 
-# ── Black-Scholes / payoff ──
+# ── Black-Scholes ──
 def _months_between(d1: date, d2: date) -> float:
     return max((d2 - d1).days, 0) / 365.0
 
@@ -312,9 +312,12 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
     except Exception:
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
+# ── PAYOFF (БЕЗ комиссии — как на бирже MOEX) ──
 def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
     """
     Расчет P&L на экспирации БЕЗ комиссии (как на бирже MOEX).
+    Комиссия учитывается отдельно в таблице позиций.
+    Умножает на lot_size для корректного отображения.
     """
     S = np.asarray(S_values, dtype=float)
     pnl = np.zeros_like(S)
@@ -338,10 +341,10 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             continue
         qty = int(p.get("Кол-во", 0))
         entry = float(p.get("Цена", 0))
-        # Лотность
+        # 🔧 Лотность
         atype = p.get("_atype", "Акция")
         lot_size = LOT_SIZES.get(atype, 1)
-        # Комиссия НЕ учитывается в payoff (как на бирже)
+        # 🔧 Комиссия НЕ учитывается в payoff (как на бирже)
         if p.get("Опцион") == "БА":
             pnl += (S - entry) * qty * lot_size
             continue
@@ -357,7 +360,7 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
                 leg_expiry = None
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            pnl += (intrinsic - entry) * qty * lot_size
+            pnl += (intrinsic - entry) * qty * lot_size  # 🔧 БЕЗ комиссии
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
             opt_type = "call" if p["Опцион"] == "Call" else "put"
@@ -365,13 +368,11 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             r_leg = float(p.get("_r", 0.0) or 0.0)
             q_leg = float(p.get("_q", 0.0) or 0.0)
             price_at_anchor = np.array([_bs_price_np(Si, K, T_remaining, r_leg, vol_leg, q_leg, opt_type) for Si in S])
-            pnl += (price_at_anchor - entry) * qty * lot_size
+            pnl += (price_at_anchor - entry) * qty * lot_size  # 🔧 БЕЗ комиссии
     return pnl
 
 def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anchor_expiry=None):
-    """
-    Точки безубыточности БЕЗ комиссии (как на бирже).
-    """
+    """Точки безубыточности БЕЗ комиссии (как на бирже)."""
     prices = np.linspace(price_min, price_max, n)
     pnl = compute_payoff(positions, prices, comm_func=None, anchor_expiry=anchor_expiry)
     be = []
@@ -382,20 +383,23 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
                 be.append(float(prices[i - 1] + (prices[i] - prices[i - 1]) * (-pnl[i - 1]) / denom))
     return be
 
-# ── Комиссии ──
-def calc_commission(turnover, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN):
+# ── Комиссии (ОТ ОБОРОТА, не от цены) ──
+def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN,
+                    qty=1, atype="Акция"):
     """
     Комиссия от ОБОРОТА (не от цены!).
     turnover = price × qty × lot_size
     """
-    if turnover is None or turnover <= 0:
+    if premium is None or premium <= 0:
         return 0.0
+    lot = LOT_SIZES.get(atype, 1)
+    turnover = abs(premium) * abs(qty) * lot
     return max((pct / 100.0) * turnover, min_comm)
 
-def calc_commission_for_position(price, qty, atype="Акция", pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN):
-    """
-    Удобная функция для расчета комиссии по позиции.
-    """
+def calc_commission_for_position(price, qty, atype="Акция",
+                                  pct=DEFAULT_COMM_OPTIONS_PCT,
+                                  min_comm=DEFAULT_COMM_OPTIONS_MIN):
+    """Удобная функция для расчета комиссии по позиции."""
     lot_size = LOT_SIZES.get(atype, 1)
     turnover = abs(price) * abs(qty) * lot_size
     return calc_commission(turnover, pct, min_comm)
