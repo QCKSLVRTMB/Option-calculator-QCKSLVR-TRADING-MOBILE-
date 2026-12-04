@@ -28,9 +28,9 @@ _PLOTLY_HOVER_CONFIG = {
 
 
 def render_position_tab(comm_pct, comm_min):
-    # Используем глобальные значения
-    _asset_now = st.session_state.get("global_ticker", "")
-    _atype_now = st.session_state.get("global_category", "")
+    # 🔧 Используем глобальные значения (дефолт Si/Фьючерс)
+    _asset_now = st.session_state.get("global_ticker", "Si")
+    _atype_now = st.session_state.get("global_category", "Фьючерс")
 
     if "positions" not in st.session_state:
         st.session_state.positions = []
@@ -430,7 +430,7 @@ def render_position_tab(comm_pct, comm_min):
     with _m3:
         st.metric("ТБ", f"{len(be_points)} шт.")
 
-    # ── Биржевые графики ──
+    # ── Биржевые графики (выходные УБРАНЫ внутри fetch_bars) ──
     st.markdown("**📊 Биржевые графики**")
     if not _asset_now:
         st.caption("Выберите актив выше.")
