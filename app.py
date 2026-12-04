@@ -1,4 +1,5 @@
-# app.py — Калькулятор опционов QCKSLVR TRADING
+# app.py — Калькулятор опционов QCKSLVR TRADING (точка входа)
+
 import streamlit as st
 from styles import APP_CSS
 from utils import (fmt_px, fmt_n, build_summary, level_state, resolve_canonical_asset_code,
@@ -15,77 +16,58 @@ from tabs.position_tab import render_position_tab
 from tabs.alerts_tab import render_alerts_tab
 import time
 
+# Константы
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 DEFAULT_COMM_PCT = 0.05
 DEFAULT_COMM_MIN = 20.0
 
+# Настройка страницы
 st.set_page_config(
     page_title="Калькулятор опционов QCKSLVR TRADING",
     layout="centered",
     initial_sidebar_state="collapsed"
 )
 
+# Применение CSS
 st.markdown(APP_CSS, unsafe_allow_html=True)
 
+# Очистка кэша при первом запуске
 if "cache_cleared_v1" not in st.session_state:
     st.cache_data.clear()
     st.session_state["cache_cleared_v1"] = True
 
+# Загрузка данных
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
 option_comm_book, option_comm_meta = load_option_commissions()
 
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
     tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
 
-level_cells = sum(1 for ss in sheet_map.values() for s in ss
-                  if s.get("buy_level") is not None or s.get("sell_level") is not None)
+level_cells = sum(1 for ss in sheet_map.values() for s in ss if s.get("buy_level") is not None)
 
-st.markdown("**📊 Выбор актива**")
-_pc1, _pc2 = st.columns([3, 2])
-with _pc1:
-    _raw_asset = st.text_input(
-        "Тикер", value=st.session_state.get("global_ticker", "Si"),
-        key="global_ticker_input", placeholder="Si, RTS, GAZR…").strip()
-with _pc2:
-    _cat_opts = ["Акция", "Фьючерс", "Валюта", "Товар", "Индекс"]
-    _cat_idx = _cat_opts.index(st.session_state.get("global_category", "Фьючерс")) if st.session_state.get("global_category") in _cat_opts else 1
-    _asset_type_ui = st.selectbox("Категория", _cat_opts, index=_cat_idx,
-                                  key="global_category_select")
+# Заголовок
+st.markdown(
+    f"""<div class="app-title">
+    <div class="app-title-main">
+    <h1>Калькулятор опционов QCKSLVR TRADING</h1>
+    <div class="sub">MOEX OPTIONS · RISK DESK · ZONES A/B</div>
+    </div>
+    <div class="pulse">уровни <b>{level_cells}</b></div>
+    </div>""",
+    unsafe_allow_html=True)
 
-st.session_state["global_ticker"] = resolve_canonical_asset_code(_raw_asset, _asset_type_ui)
-st.session_state["global_category"] = _asset_type_ui
+# ── ВЫБОР АКТИВА (только из таблицы) ──
+sheet_tickers = sorted(sheet_map.keys())
+if not sheet_tickers:
+    st.warning("Таблица оповещений пуста или не загружена.")
+    st.stop()
 
-tab_calc, tab_board, tab_position, tab_alerts = st.tabs([
-    "Калькулятор", "Доска", "Позиция", "Оповещения",
-])
+ticker = st.selectbox("Тикер БА", sheet_tickers,
+                      key="side_ticker", label_visibility="collapsed")
+dec = 2
+setups = sheet_map.get(ticker.upper(), [])
 
-def get_alert_assets_list():
-    items = []
-    seen = set()
-    for t, setups in sheet_map.items():
-        for s in setups:
-            key = f"{t}|{s.get('category','')}"
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append({"ticker": t, "category": s.get("category", "Акция")})
-    return sorted(items, key=lambda x: (x["ticker"], x["category"]))
-
-def find_alert_levels(ticker: str, category: str = None):
-    t = ticker.upper().strip()
-    setups = sheet_map.get(t, [])
-    if not setups:
-        return {"buy": None, "sell": None, "found": False}
-    if category:
-        for s in setups:
-            if s.get("category") == category:
-                setups = [s]
-                break
-    s = setups[0]
-    buy = s.get("buy_level")
-    sell = s.get("sell_level")
-    return {"buy": buy, "sell": sell, "found": buy is not None and sell is not None}
-
+# ── ЦЕНЫ ТИКЕРОВ ──
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_prices(tmap: dict) -> dict:
     prices = {}
@@ -105,17 +87,9 @@ def _load_prices(tmap: dict) -> dict:
 prices = _load_prices(sheet_map)
 summary_all = build_summary(sheet_map, prices)
 hot_count = sum(1 for x in summary_all if x["state"] == "reached")
+cur_price = prices.get(ticker.upper())
 
-deposit, risk_pct, margin_util, point_a, point_b = render_sidebar(
-    st.session_state.get("deposit_input", sheet_deposit), sheet_deposit,
-    st.session_state.get("risk_pct_input", 1.0),
-    st.session_state.get("margin_util_input", 100),
-    tariff_found_opt, resolved_tariff_opt, tariff_name_raw,
-    comm_pct_opt, comm_min_opt, comm_pct_opt,
-    summary_all, hot_count, sheet_map.get(st.session_state.get("global_ticker", "").upper(), []),
-    st.session_state.get("global_ticker", "").upper(), 2,
-    prices, sheet_meta, option_comm_meta, time.time())
-
+# ── ОТЛОЖЕННОЕ ПРИМЕНЕНИЕ СЕТАПА ──
 _pending = st.session_state.pop("_pending_setup", None)
 if _pending:
     if _pending.get("a") is not None:
@@ -123,15 +97,171 @@ if _pending:
     if _pending.get("b") is not None:
         st.session_state["point_b_input"] = float(_pending["b"])
 
+# ── САЙДБАР ──
+with st.sidebar:
+    st.header("Депозит и риск на сделку")
+    st.markdown("База для расчёта объёма позиции и денежного риска.")
+    deposit = st.number_input("Депозит, руб.", min_value=0.0, value=float(sheet_deposit),
+                              step=1000.0, format="%.2f", key="deposit_input")
+    st.markdown(f'<div class="ref"><div class="ref-row">Таблица&nbsp;B1: <b>{fmt_n(sheet_deposit, 2)}</b> руб.</div></div>',
+                unsafe_allow_html=True)
+    risk_pct = st.number_input("Риск на сделку, %", min_value=0.1, max_value=100.0,
+                               value=1.0, step=0.1, key="risk_pct_input")
+    st.divider()
+
+    st.header("Лимиты загрузки")
+    st.markdown("Контроль нагрузки на депозит (премия × кол-во).")
+    margin_util = st.number_input("Макс. загрузка, %", min_value=10, max_value=100,
+                                  value=100, step=10, key="margin_util_input")
+    st.divider()
+
+    st.header("Торговый тариф")
+    if tariff_found_opt:
+        st.markdown(
+            f'<div class="ref"><div class="ref-row"><b>{resolved_tariff_opt}</b></div>'
+            f'<div class="ref-row">комиссия: {fmt_n(comm_pct_opt, 3)}% · мин. {fmt_n(comm_min_opt, 2)} ₽</div></div>',
+            unsafe_allow_html=True)
+    elif tariff_name_raw:
+        st.markdown(
+            f'<div class="ref"><div class="ref-row" style="color:#B01B1B;">Тариф «{tariff_name_raw}» не найден</div>'
+            f'<div class="ref-row">используется дефолт</div></div>',
+            unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="ref"><div class="ref-row" style="color:#5A6577;">E1 не заполнен — дефолт</div></div>',
+                    unsafe_allow_html=True)
+    st.divider()
+
+    st.header("Сводка по активам")
+    st.markdown("🟩 BULL · 🟥 BEAR · зона · вид сделки · 🔔 сигнал.")
+    st.markdown(
+        f'<div class="sum-head"><span class="badge">{len({x["ticker"] for x in summary_all})} активов</span>'
+        f'<span class="badge{" hot" if hot_count else ""}">{BELL} {hot_count} сработало</span></div>',
+        unsafe_allow_html=True)
+    fcol2, scol2 = st.columns([1, 1], gap="small")
+    only_hot = fcol2.checkbox("Только уровни", key="sum_only_hot")
+    sort_mode = scol2.selectbox("Сортировка", ["По сигналу", "По уровню", "По тикеру"],
+                                key="sum_sort", label_visibility="collapsed")
+    items = [x for x in summary_all if x["state"] == "reached"] if only_hot else summary_all
+    items = sort_summary(items, sort_mode)
+    if items:
+        st.markdown('<div class="sum">' + "".join(html_sum_row(x) for x in items) + '</div>',
+                    unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="sum"><div class="sum-empty">Нет данных</div></div>', unsafe_allow_html=True)
+    st.divider()
+
+    st.header("Зоны риска A-B")
+    st.markdown("Зона 1 у A — вход, зона 2 — объём ×0.5, зона 3 у B — запрет.")
+    if setups:
+        st.markdown('<div class="lbl">Загрузить сетап (A/B)</div>', unsafe_allow_html=True)
+        acols = st.columns(min(3, len(setups)), gap="small")
+        for i, s in enumerate(setups[:3]):
+            dir_label = "🟩 BULL" if s.get("dir") == "BULL" else "🟥 BEAR"
+            label = f"{dir_label} {fmt_px(s['a'], dec)}"
+            if acols[i].button(label, key=f"apply_ab_{ticker}_{i}", use_container_width=True):
+                st.session_state["_pending_setup"] = {"a": s.get("a"), "b": s.get("b")}
+                st.rerun()
+    point_a = st.number_input("Точка A", value=None, step=0.01, format="%.2f",
+                              placeholder="Точка A", key="point_a_input")
+    point_b = st.number_input("Точка B", value=None, step=0.01, format="%.2f",
+                              placeholder="Точка B", key="point_b_input")
+    st.markdown('<div class="lbl">Справка из таблицы</div>', unsafe_allow_html=True)
+    st.markdown(html_levels_block(setups, dec), unsafe_allow_html=True)
+    st.divider()
+    if st.button("Обновить данные", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    sheet_note = "таблица OK" if sheet_meta.get("ok") else "таблица недоступна"
+    comm_note = "тарифы OK" if option_comm_meta.get("ok") else "тарифы недоступны"
+    st.markdown(
+        f'<div class="meta-note">котировки {fmt_clock(time.time())} · {sheet_note} · {comm_note}</div>',
+        unsafe_allow_html=True)
+
+# ── ЛЕСТНИЦА ЗОН + АЛЕРТЫ ──
+if cur_price:
+    st.markdown(html_strip(fmt_px(cur_price, dec), ticker.upper(),
+                           setups[0].get("category", "—") if setups else "—"),
+                unsafe_allow_html=True)
+
+manual_ab = point_a is not None and point_b is not None and point_a != point_b
+# 🔧 ИНИЦИАЛИЗАЦИЯ ПЕРЕД УСЛОВИЕМ
+active_setup = None
+src_a = None
+src_b = None
+src_label = "A/B не заданы"
+
+if manual_ab:
+    src_a, src_b = float(point_a), float(point_b)
+    src_label = "По введённым A/B"
+else:
+    for s in setups:
+        if s.get("dir"):
+            active_setup = s
+            break
+    if active_setup:
+        src_a, src_b = active_setup["a"], active_setup["b"]
+        src_label = f"Таблица · {active_setup['dir']}"
+
+cur_zone, cur_info = (determine_zone(cur_price, src_a, src_b) if src_a is not None else (None, None))
+cur_level, cur_lvl_state = None, "none"
+if active_setup is not None:
+    direction = active_setup.get("dir")
+    cur_level = active_setup.get("buy_level") if direction == "BULL" else active_setup.get("sell_level")
+    cur_lvl_state = level_state(cur_price, {"level": cur_level, "a": src_a, "dir": direction})
+elif manual_ab:
+    d = "BULL" if src_a < src_b else "BEAR"
+    for s in setups:
+        if s.get("dir") == d:
+            cur_level = s.get("buy_level") if d == "BULL" else s.get("sell_level")
+            cur_lvl_state = level_state(cur_price, {"level": cur_level, "a": src_a, "dir": d})
+            break
+
+if cur_info:
+    ladder = zone_ladder_html(cur_info, cur_price, cur_level, cur_lvl_state, dec)
+    zone_card = html_zone_card(cur_zone, cur_info["dir"], cur_price, dec)
+    lvl_line = html_lvl_line(cur_level, cur_lvl_state, cur_info["dir"], cur_price, dec)
+    st.markdown(html_desk(ladder, src_label, zone_card, lvl_line), unsafe_allow_html=True)
+else:
+    empty_ladder = ('<div class="ladder" style="align-items:center;justify-content:center;">'
+                    '<span style="font-size:.62rem;color:#5A6577;font-family:var(--mono);text-align:center;">'
+                    'Задайте A и B<br>в боковом меню</span></div>')
+    st.markdown(html_desk(empty_ladder, src_label,
+                           '<div class="zone-card z0"><span class="zn">—</span><span class="zl">зона не определена</span></div>',
+                           f'<div class="lvl-line off">цена {fmt_px(cur_price, dec) if cur_price else "—"}</div>'),
+                unsafe_allow_html=True)
+
+if cur_price:
+    for s in setups:
+        direction = s.get("dir")
+        if direction is None:
+            continue
+        buy_lvl = s.get("buy_level")
+        sell_lvl = s.get("sell_level")
+        if direction == "BULL" and buy_lvl is not None and cur_price <= buy_lvl:
+            st.markdown(html_hit_banner("BULL", cur_price, buy_lvl, s.get("move"), s.get("comment"), dec),
+                        unsafe_allow_html=True)
+        if direction == "BEAR" and sell_lvl is not None and cur_price >= sell_lvl:
+            st.markdown(html_hit_banner("BEAR", cur_price, sell_lvl, s.get("move"), s.get("comment"), dec),
+                        unsafe_allow_html=True)
+
+# ── ВКЛАДКИ ──
+tab_calc, tab_board, tab_position, tab_alerts = st.tabs([
+    "Калькулятор", "Доска", "Позиция", "Оповещения",
+])
+
+# ── ВКЛАДКА 1: КАЛЬКУЛЯТОР ──
 with tab_calc:
     render_calc_tab(get_alert_assets_list, find_alert_levels, resolve_underlying_secid,
                     comm_pct_opt, comm_min_opt)
 
+# ── ВКЛАДКА 2: ДОСКА ──
 with tab_board:
     render_board_tab(find_alert_levels, fetch_series_overview)
 
+# ── ВКЛАДКА 3: ПОЗИЦИЯ ──
 with tab_position:
     render_position_tab(comm_pct_opt, comm_min_opt)
 
+# ── ВКЛАДКА 4: ОПОВЕЩЕНИЯ ──
 with tab_alerts:
     render_alerts_tab()
