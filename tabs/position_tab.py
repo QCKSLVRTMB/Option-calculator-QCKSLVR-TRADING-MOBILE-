@@ -15,7 +15,7 @@ from data_loaders import (fetch_bars, get_last_close_price, fetch_optionboard,
 from utils import (format_series_label, _side_internal, _side_from_qty,
                    _new_position_id, _bs_price_np, _months_between,
                    compute_payoff, find_breakevens, _get_engine_market,
-                   calc_commission_for_position, LOT_SIZES)
+                   calc_commission, LOT_SIZES)
 
 _PLOTLY_STATIC_CONFIG = {
     'staticPlot': True, 'displayModeBar': False, 'displaylogo': False,
@@ -34,10 +34,11 @@ def render_position_tab(comm_pct, comm_min):
     if "positions" not in st.session_state:
         st.session_state.positions = []
 
-    # Комиссия от оборота
-    def _calc_comm(price, qty, instr_type="Опцион"):
-        atype = instr_type if instr_type in LOT_SIZES else "Акция"
-        return calc_commission_for_position(price, qty, atype, pct=comm_pct, min_comm=comm_min)
+    # 🔧 Комиссия от оборота (price × qty × lot)
+    def _calc_comm(price, qty=1, instr_type="Опцион", atype=None):
+        if atype is None:
+            atype = instr_type if instr_type in LOT_SIZES else "Акция"
+        return calc_commission(price, pct=comm_pct, min_comm=comm_min, qty=qty, atype=atype)
 
     def _get_board_price(_strike, _opt_type, _side, _c_map, _p_map):
         if _strike is None:
@@ -177,8 +178,9 @@ def render_position_tab(comm_pct, comm_min):
                 _c = 0.0
                 _pl = (_th - _pr) * _q
             else:
-                _c = _calc_comm(_pr, _q, _instr)
-                _pl = (_th - _pr) * _q - _c
+                # 🔧 Комиссия от оборота: price × qty × lot
+                _c = _calc_comm(_pr, qty=_q, instr_type=_instr, atype=_atype_p)
+                _pl = (_th - _pr) * _q - _c  # комиссия вычитается отдельно
             _exp_disp = p.get("Эксп.", "—")
             try:
                 _exp_disp = datetime.strptime(_exp_disp, "%Y-%m-%d").strftime("%d.%m.%y")
@@ -285,7 +287,7 @@ def render_position_tab(comm_pct, comm_min):
             if _isBA:
                 _pl = (_th - _pr) * _q
             else:
-                _c = _calc_comm(_pr, _q, _instr)
+                _c = _calc_comm(_pr, qty=_q, instr_type=_instr, atype=_atype_p)
                 _pl = (_th - _pr) * _q - _c
             _tot_pnl += _pl
             _tot_delta += (p.get("Дельта") or 0) * _q
@@ -301,7 +303,7 @@ def render_position_tab(comm_pct, comm_min):
             f"<span>ν: <b>{_tot_vega:+.2f}</b></span><span>Θ: <b>{_tot_theta:+.2f}</b></span></div>",
             unsafe_allow_html=True)
 
-    # ── Профиль позиции (БЕЗ комиссии, как на бирже) ──
+    # ── Профиль позиции (БЕЗ комиссии — как на бирже) ──
     st.markdown("**📈 Профиль позиции**")
     payoff_positions = [p for p in st.session_state.positions if p.get("visible", True)]
     if not payoff_positions:
@@ -333,9 +335,13 @@ def render_position_tab(comm_pct, comm_min):
             s_max = max(_range_pts) * 1.15
             S_arr = np.linspace(s_min, s_max, 400)
 
-            # payoff БЕЗ комиссии
-            pnl_arr = compute_payoff(payoff_positions, S_arr, comm_func=None, anchor_expiry=_anchor_str)
-            be_points = find_breakevens(payoff_positions, s_min, s_max, comm_func=None, anchor_expiry=_anchor_str)
+            # 🔧 payoff БЕЗ комиссии (comm_func=None)
+            pnl_arr = compute_payoff(payoff_positions, S_arr,
+                                     comm_func=None,
+                                     anchor_expiry=_anchor_str)
+            be_points = find_breakevens(payoff_positions, s_min, s_max,
+                                        comm_func=None,
+                                        anchor_expiry=_anchor_str)
             fig_pf = go.Figure()
             fig_pf.add_trace(go.Scatter(x=S_arr, y=np.where(pnl_arr >= 0, pnl_arr, 0),
                                         fill='tozeroy', fillcolor='rgba(14,159,110,0.20)',
