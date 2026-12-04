@@ -1,21 +1,18 @@
-# commissions.py — разрешение тарифа и расчёт комиссий для опционов
+# commissions.py — разрешение тарифа и расчёт комиссий
 
 from utils import DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN
 
-def resolve_option_commission(tariff_name: str, book: dict) -> tuple[float, float, float, str, bool]:
-    """
-    Возвращает (pct_buy, min_buy, pct_sell, resolved_name, found).
-    """
+def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float) -> tuple[float, float, str, bool]:
     if not tariff_name:
-        return DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN, DEFAULT_COMM_OPTIONS_PCT, "", False
+        return default_pct, default_min, "", False
     if tariff_name in book:
         rec = book[tariff_name]
-        return rec["pct_buy"], rec["min_buy"], rec["pct_sell"], tariff_name, True
+        return rec["pct"], rec["min"], tariff_name, True
     key = tariff_name.lower()
     for name, rec in book.items():
         if name.lower() == key:
-            return rec["pct_buy"], rec["min_buy"], rec["pct_sell"], name, True
-    return DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN, DEFAULT_COMM_OPTIONS_PCT, tariff_name, False
+            return rec["pct"], rec["min"], name, True
+    return default_pct, default_min, tariff_name, False
 
 def calc_option_commission(premium: float, pct: float, min_comm: float) -> float:
     if premium is None or premium <= 0:
