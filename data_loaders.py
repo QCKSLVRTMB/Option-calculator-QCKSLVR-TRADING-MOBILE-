@@ -14,10 +14,7 @@ from resolvers import (
     resolve_option_calc_code, _asset_code_candidates,
     ASSET_TYPE_MAP, API_BASE_URL
 )
-from utils import (
-    parse_number, normalize_move, _norm, _get_engine_market,
-    remove_weekend_bars
-)
+from utils import parse_number, normalize_move, _norm, _get_engine_market
 
 SHEET_ID = "1cHQnG1M7gQI5BpL9W0ijWgK-AI38NleQW_DOxccLDm0"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=csv"
@@ -34,7 +31,8 @@ def load_sheet_data() -> tuple[float, dict, dict, str]:
     meta = {"ok": False, "error": None, "rows": 0, "ts": time.time()}
     tariff_name = ""
     try:
-        raw = pd.read_csv(SHEET_URL, header=None, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+        raw = pd.read_csv(SHEET_URL, header=None, dtype=str,
+                          keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"
         return deposit, tmap, meta, tariff_name
@@ -110,7 +108,8 @@ def load_option_commissions() -> tuple[dict, dict]:
     book: dict[str, dict] = {}
     meta = {"ok": False, "error": None, "ts": time.time()}
     try:
-        raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+        raw = pd.read_csv(COMMISSIONS_OPT_URL, header=0, dtype=str,
+                          keep_default_na=False, encoding="utf-8-sig")
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"
         return book, meta
@@ -177,18 +176,21 @@ def fetch_optionseries(asset: str, asset_type_ui: str):
         if isinstance(data, list):
             for item in data:
                 if 'optionseries_code' in item and 'expiration_date' in item:
-                    series.append({'code': item['optionseries_code'], 'expiry': item['expiration_date']})
+                    series.append({'code': item['optionseries_code'],
+                                   'expiry': item['expiration_date']})
         elif isinstance(data, dict) and 'data' in data:
             for item in data['data']:
                 if 'optionseries_code' in item and 'expiration_date' in item:
-                    series.append({'code': item['optionseries_code'], 'expiry': item['expiration_date']})
+                    series.append({'code': item['optionseries_code'],
+                                   'expiry': item['expiration_date']})
         if series:
             return series
     return []
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_all_series_for_asset(asset: str, asset_type_ui: str):
-    return sorted(fetch_optionseries(asset, asset_type_ui), key=lambda x: x.get("expiry", ""))
+    return sorted(fetch_optionseries(asset, asset_type_ui),
+                  key=lambda x: x.get("expiry", ""))
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_series_info(asset: str, asset_type_ui: str, series_code: str):
