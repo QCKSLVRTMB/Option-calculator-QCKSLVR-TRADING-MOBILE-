@@ -15,7 +15,7 @@ from data_loaders import (fetch_bars, get_last_close_price, fetch_optionboard,
 from utils import (format_series_label, _side_internal, _side_from_qty,
                    _new_position_id, _bs_price_np, _months_between,
                    compute_payoff, find_breakevens, _get_engine_market,
-                   calc_commission)
+                   calc_commission_for_position, LOT_SIZES)
 
 _PLOTLY_STATIC_CONFIG = {
     'staticPlot': True, 'displayModeBar': False, 'displaylogo': False,
@@ -28,16 +28,16 @@ _PLOTLY_HOVER_CONFIG = {
 
 
 def render_position_tab(comm_pct, comm_min):
-    # Используем глобальные значения
     _asset_now = st.session_state.get("global_ticker", "Si")
     _atype_now = st.session_state.get("global_category", "Фьючерс")
 
     if "positions" not in st.session_state:
         st.session_state.positions = []
 
-    # 🔧 ИСПРАВЛЕНИЕ: правильные имена аргументов (pct, min_comm)
-    def _calc_comm(premium, instr_type="Опцион"):
-        return calc_commission(premium, pct=comm_pct, min_comm=comm_min)
+    # Комиссия от оборота
+    def _calc_comm(price, qty, instr_type="Опцион"):
+        atype = instr_type if instr_type in LOT_SIZES else "Акция"
+        return calc_commission_for_position(price, qty, atype, pct=comm_pct, min_comm=comm_min)
 
     def _get_board_price(_strike, _opt_type, _side, _c_map, _p_map):
         if _strike is None:
@@ -171,13 +171,14 @@ def render_position_tab(comm_pct, comm_min):
             _pr = float(p.get("Цена", 0))
             _th = float(p.get("Теор.цена", 0))
             _instr = p.get("Тип инструмента", "Опцион")
+            _atype_p = p.get("_atype", _atype_now)
             _isBA = (_instr == "БА" or p.get("Опцион") == "БА")
             if _isBA:
                 _c = 0.0
                 _pl = (_th - _pr) * _q
             else:
-                _c = _calc_comm(_pr)
-                _pl = (_th - _pr - _c) * _q
+                _c = _calc_comm(_pr, _q, _instr)
+                _pl = (_th - _pr) * _q - _c
             _exp_disp = p.get("Эксп.", "—")
             try:
                 _exp_disp = datetime.strptime(_exp_disp, "%Y-%m-%d").strftime("%d.%m.%y")
@@ -226,6 +227,7 @@ def render_position_tab(comm_pct, comm_min):
                 if _orig["Кол-во"] != _row["Кол-во"] or _orig["Цена"] != _row["Цена"]:
                     st.session_state.positions[_orig["_idx"]]["Кол-во"] = int(_row["Кол-во"])
                     st.session_state.positions[_orig["_idx"]]["Цена"] = float(_row["Цена"])
+                    st.session_state.positions[_orig["_idx"]]["Направление"] = _side_from_qty(int(_row["Кол-во"]))
                     _apply_changes = True
                 if bool(_row["☑"]):
                     _to_remove.append(_orig["_idx"])
@@ -277,8 +279,15 @@ def render_position_tab(comm_pct, comm_min):
             _q = int(p.get("Кол-во", 0))
             _pr = float(p.get("Цена", 0))
             _th = float(p.get("Теор.цена", 0))
-            _c = _calc_comm(_pr)
-            _tot_pnl += (_th - _pr - _c) * _q
+            _instr = p.get("Тип инструмента", "Опцион")
+            _atype_p = p.get("_atype", _atype_now)
+            _isBA = (_instr == "БА" or p.get("Опцион") == "БА")
+            if _isBA:
+                _pl = (_th - _pr) * _q
+            else:
+                _c = _calc_comm(_pr, _q, _instr)
+                _pl = (_th - _pr) * _q - _c
+            _tot_pnl += _pl
             _tot_delta += (p.get("Дельта") or 0) * _q
             _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q
@@ -292,7 +301,7 @@ def render_position_tab(comm_pct, comm_min):
             f"<span>ν: <b>{_tot_vega:+.2f}</b></span><span>Θ: <b>{_tot_theta:+.2f}</b></span></div>",
             unsafe_allow_html=True)
 
-    # ── Профиль позиции ──
+    # ── Профиль позиции (БЕЗ комиссии, как на бирже) ──
     st.markdown("**📈 Профиль позиции**")
     payoff_positions = [p for p in st.session_state.positions if p.get("visible", True)]
     if not payoff_positions:
@@ -322,18 +331,11 @@ def render_position_tab(comm_pct, comm_min):
                 _range_pts.append(F_current)
             s_min = min(_range_pts) * 0.85
             s_max = max(_range_pts) * 1.15
-            # 🔧 ИСПРАВЛЕНИЕ: используем np.linspace без np.unique
             S_arr = np.linspace(s_min, s_max, 400)
 
-            def _calc_comm_pos(premium, instr_type="Опцион"):
-                return calc_commission(premium, pct=comm_pct, min_comm=comm_min)
-
-            pnl_arr = compute_payoff(payoff_positions, S_arr,
-                                     comm_func=lambda pr: _calc_comm_pos(pr),
-                                     anchor_expiry=_anchor_str)
-            be_points = find_breakevens(payoff_positions, s_min, s_max,
-                                        comm_func=lambda pr: _calc_comm_pos(pr),
-                                        anchor_expiry=_anchor_str)
+            # payoff БЕЗ комиссии
+            pnl_arr = compute_payoff(payoff_positions, S_arr, comm_func=None, anchor_expiry=_anchor_str)
+            be_points = find_breakevens(payoff_positions, s_min, s_max, comm_func=None, anchor_expiry=_anchor_str)
             fig_pf = go.Figure()
             fig_pf.add_trace(go.Scatter(x=S_arr, y=np.where(pnl_arr >= 0, pnl_arr, 0),
                                         fill='tozeroy', fillcolor='rgba(14,159,110,0.20)',
@@ -352,7 +354,7 @@ def render_position_tab(comm_pct, comm_min):
             for be in be_points:
                 fig_pf.add_vline(x=be, line_dash='dot', line_color='#0E9F6E', line_width=1.2, opacity=0.7)
             fig_pf.update_layout(
-                title=dict(text="Профиль позиции", font=dict(size=11)),
+                title=dict(text="Профиль позиции (без комиссии)", font=dict(size=11)),
                 xaxis_title="Цена БА, ₽", yaxis_title="P&L, ₽", height=340,
                 margin=dict(l=6, r=6, t=28, b=12),
                 xaxis=dict(tickformat=".0f", fixedrange=True, showspikes=True, spikemode='across',
@@ -370,7 +372,7 @@ def render_position_tab(comm_pct, comm_min):
             with _m3:
                 st.metric("ТБ", f"{len(be_points)} шт.")
 
-    # ── Биржевые графики (с зонами прибыли/убытка) ──
+    # ── Биржевые графики ──
     st.markdown("**📊 Биржевые графики**")
     if not _asset_now:
         st.caption("Выберите актив выше.")
@@ -381,192 +383,39 @@ def render_position_tab(comm_pct, comm_min):
         _df_d1 = fetch_bars(_secid_ch, interval=24, days=180, engine=_eng, market=_mkt)
         _df_h1 = fetch_bars(_secid_ch, interval=60, days=25, engine=_eng, market=_mkt)
         _current_price_ch = st.session_state.get("_current_market_price")
-        
-        # 🔧 ИСПРАВЛЕНИЕ: передаем позиции для отрисовки зон
-        _positions_for_chart = [
-            p for p in st.session_state.get("positions", [])
-            if p.get("visible", True)
-            and (p.get("_asset") or _asset_now) == _asset_now
-            and (p.get("_atype") or _atype_now) == _atype_now
-        ]
-        
-        def _comm_chart(premium, _instr):
-            return calc_commission(premium, pct=comm_pct, min_comm=comm_min)
-        
         for _df, _title, _key in ((_df_d1, f"D1 — {_asset_now}", "chart_d1_tab"),
                                   (_df_h1, f"H1 — {_asset_now}", "chart_h1_tab")):
             if _df is None or _df.empty:
                 continue
-            _render_chart(_df, _positions_for_chart, 0.0, 0.0, [], _title, _key,
-                          current_price=_current_price_ch, comm_func=_comm_chart)
+            _render_chart(_df, _title, _key, [], 0.0, 0.0, _current_price_ch)
     except Exception as e:
         st.warning(f"Не удалось построить графики: {e}")
 
 
-def _render_chart(df, positions, buy_level, sell_level, strikes, title, key,
-                  current_price=None, comm_func=None, anchor_expiry=None):
-    """Рисует свечной график + объем + ЗОНЫ ПРИБЫЛИ/УБЫТКА на основе позиций."""
-    if df is None or df.empty:
-        st.info(f"Нет данных для {title}")
-        return
-    
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
-                        vertical_spacing=0.05, row_heights=[0.75, 0.25],
-                        specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
-    
-    # Свечи и объем
-    fig.add_trace(go.Ohlc(x=df["begin"], open=df["open"], high=df["high"],
-                          low=df["low"], close=df["close"],
-                          increasing_line_color="black", decreasing_line_color="black",
-                          name="Цена", showlegend=False),
+def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
+                        row_heights=[0.75, 0.25], specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+    fig.add_trace(go.Ohlc(x=df["begin"], open=df["open"], high=df["high"], low=df["low"],
+                          close=df["close"], increasing_line_color="black",
+                          decreasing_line_color="black", name="Цена", showlegend=False),
                   row=1, col=1, secondary_y=False)
     fig.add_trace(go.Bar(x=df["begin"], y=df["volume"], marker_color="black",
                          name="Объём", showlegend=False), row=2, col=1)
-    
-    price_min = float(df["low"].min()) * 0.97
-    price_max = float(df["high"].max()) * 1.03
-    
-    # 🔧 РИСОВАНИЕ ЗОН ПРИБЫЛИ/УБЫТКА
-    if positions:
-        be_points = find_breakevens(positions, price_min, price_max,
-                                    n=500, comm_func=comm_func,
-                                    anchor_expiry=anchor_expiry)
-        segments = [price_min] + sorted(be_points) + [price_max]
-        for i in range(len(segments) - 1):
-            seg_start = segments[i]
-            seg_end = segments[i + 1]
-            mid = (seg_start + seg_end) / 2
-            mid_pnl = compute_payoff(positions, [mid], comm_func=comm_func,
-                                     anchor_expiry=anchor_expiry)[0]
-            color = ("rgba(0,220,80,0.28)" if mid_pnl > 0 else "rgba(255,40,40,0.22)")
-            fig.add_shape(type="rect", xref="x domain", x0=0, x1=1,
-                          yref="y", y0=seg_start, y1=seg_end,
-                          fillcolor=color, line_width=0, layer="below", row=1, col=1)
-    else:
-        be_points = []
-    
-    # Страйки
-    visible_strikes = []
-    if strikes:
-        visible_strikes = sorted(float(s) for s in strikes if price_min <= float(s) <= price_max)
-    for K in visible_strikes:
-        fig.add_hline(y=K, line=dict(color="#9c00ff", width=1, dash="dot"),
-                      opacity=0.45, row=1, col=1)
-    
-    # Маркеры позиций
-    buy_markers, sell_markers = [], []
-    for p in (positions or []):
-        if not p.get("visible", True):
-            continue
-        if p.get("Опцион") not in ("Call", "Put"):
-            continue
-        qty = int(p.get("Кол-во", 0))
-        if qty == 0:
-            continue
-        K = p.get("Страйк")
-        if K is None:
-            continue
-        code = "C" if p["Опцион"] == "Call" else "P"
-        color = "#00a651" if p["Опцион"] == "Call" else "#d32f2f"
-        sign = "+" if qty > 0 else "-"
-        Ks = f"{int(K)}" if float(K).is_integer() else f"{K:.2f}"
-        exp_marker = ""
-        exp_str = p.get("Эксп.", "—")
-        if exp_str and exp_str != "—":
-            try:
-                exp_d = datetime.strptime(exp_str, "%Y-%m-%d").date()
-                exp_marker = f" [{exp_d.strftime('%m/%y')}]"
-            except Exception:
-                pass
-        entry = {"text": f"{sign}{abs(qty)}{code} {Ks}{exp_marker}", "color": color}
-        if qty > 0:
-            buy_markers.append(entry)
-        else:
-            sell_markers.append(entry)
-    
-    def _add_level(level, label_txt, line_color, markers):
-        fig.add_hline(y=level, line=dict(color=line_color, width=2.5), row=1, col=1)
-        fig.add_annotation(x=0.5, y=level, xref="paper", yref="y",
-                           text=label_txt, showarrow=False,
-                           font=dict(size=9, color=line_color, family="Arial Black"),
-                           bgcolor="rgba(255,255,255,0.85)", yshift=11, row=1, col=1)
-        for i, m in enumerate(markers[:6]):
-            fig.add_annotation(x=0.5, y=level, xref="paper", yref="y",
-                               text=m["text"], showarrow=False,
-                               font=dict(size=9, color=m["color"], family="Consolas, monospace"),
-                               bgcolor="rgba(255,255,255,0.88)",
-                               xshift=80 + i * 72, yshift=11, row=1, col=1)
-    
-    if buy_level and buy_level > 0:
-        _add_level(buy_level, f"Покупка {buy_level:.2f}", "#9c00ff", buy_markers)
-    if sell_level and sell_level > 0:
-        _add_level(sell_level, f"Продажа {sell_level:.2f}", "#fb92f0", sell_markers)
-    if current_price is not None and current_price > 0:
-        fig.add_hline(y=current_price, line=dict(color="#1e88e5", width=2, dash="dash"), row=1, col=1)
-        fig.add_annotation(x=0.5, y=current_price, xref="paper", yref="y",
-                           text=f"Текущая {current_price:.2f}", showarrow=False,
-                           font=dict(size=9, color="#1e88e5", family="Arial Black"),
-                           bgcolor="rgba(255,255,255,0.90)",
-                           bordercolor="#1e88e5", borderwidth=1, yshift=-11, row=1, col=1)
-    
-    for be in be_points:
-        fig.add_hline(y=be, line=dict(color="#00a651", width=1.5, dash="dot"), row=1, col=1)
-        fig.add_annotation(x=0.5, y=be, xref="paper", yref="y",
-                           text=f"БУ {be:.2f}", showarrow=False,
-                           font=dict(size=9, color="#00a651", family="Arial Black"),
-                           bgcolor="rgba(255,255,255,0.90)",
-                           bordercolor="#00a651", borderwidth=1, yshift=10, row=1, col=1)
-    
-    fig.add_trace(go.Scatter(x=[df["begin"].iloc[0], df["begin"].iloc[-1]],
-                             y=[price_min, price_max], mode="lines",
-                             line=dict(width=0), opacity=0, showlegend=False,
-                             hoverinfo="skip", name="_right_axis"),
-                  row=1, col=1, secondary_y=True)
-    fig.update_layout(title=dict(text=title, font=dict(size=11)),
-                      height=320, margin=dict(l=6, r=6, t=28, b=12),
-                      plot_bgcolor="white", paper_bgcolor="white",
-                      hovermode=False, showlegend=False)
-    
-    if visible_strikes:
-        _strike_vals = [float(k) for k in visible_strikes]
-        _strike_text = [f"{int(k)}" if float(k).is_integer() else f"{k:.2f}" for k in _strike_vals]
-    else:
-        _strike_vals = None
-        _strike_text = None
-    
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(0,0,0,0.05)",
-                     side="left", row=1, col=1,
-                     tickmode="array" if _strike_vals else "auto",
-                     tickvals=_strike_vals if _strike_vals else None,
-                     ticktext=_strike_text if _strike_text else None,
-                     tickfont=dict(size=8, color="#9c00ff"),
-                     showspikes=False, fixedrange=True)
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(0,0,0,0.05)",
-                     side="left", row=2, col=1, showspikes=False, fixedrange=True)
-    fig.update_yaxes(side="right", row=1, col=1, secondary_y=True,
-                     showgrid=False, zeroline=False,
-                     tickfont=dict(size=8, color="#1a3b4f"),
-                     showspikes=False, title=None, fixedrange=True)
-    
-    _x_min_val = df["begin"].min()
-    _x_max_val = df["begin"].max()
-    if pd.notna(_x_min_val) and pd.notna(_x_max_val):
-        if len(df) >= 2:
-            _diffs = df["begin"].diff().dropna()
-            _step = _diffs.median() if not _diffs.empty else pd.Timedelta(days=1)
-        else:
-            _step = pd.Timedelta(days=1)
+    fig.update_layout(title=dict(text=title, font=dict(size=11)), height=320,
+                      margin=dict(l=6, r=6, t=28, b=12), plot_bgcolor="white",
+                      paper_bgcolor="white", hovermode=False, showlegend=False)
+    _x_min = df["begin"].min()
+    _x_max = df["begin"].max()
+    if pd.notna(_x_min) and pd.notna(_x_max):
+        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
         if pd.isna(_step) or _step <= pd.Timedelta(0):
             _step = pd.Timedelta(days=1)
-        _x_max_extended = _x_max_val + _step * 15
-        fig.update_xaxes(type='date', range=[_x_min_val, _x_max_extended],
-                         showgrid=True, gridcolor="rgba(0,0,0,0.05)",
-                         rangeslider_visible=False, row=1, col=1,
-                         showspikes=False, fixedrange=True)
-        fig.update_xaxes(type='date', range=[_x_min_val, _x_max_extended],
-                         showgrid=True, gridcolor="rgba(0,0,0,0.05)", row=2, col=1,
-                         showspikes=False, fixedrange=True)
-    
-    st.plotly_chart(fig, use_container_width=True, key=key,
-                    config={'staticPlot': True, 'displayModeBar': False, 'displaylogo': False,
-                            'scrollZoom': False, 'doubleClick': False, 'showTips': False, 'responsive': True})
+        _x_ext = _x_max + _step * 15
+        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
+                         gridcolor="rgba(0,0,0,0.05)", rangeslider_visible=False,
+                         row=1, col=1, showspikes=False, fixedrange=True)
+        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
+                         gridcolor="rgba(0,0,0,0.05)", row=2, col=1, showspikes=False, fixedrange=True)
+    if current_price:
+        fig.add_hline(y=current_price, line=dict(color="#1D4ED8", width=2, dash="dash"), row=1, col=1)
+    st.plotly_chart(fig, use_container_width=True, key=key, config=_PLOTLY_STATIC_CONFIG)
