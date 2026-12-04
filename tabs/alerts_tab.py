@@ -1,4 +1,4 @@
-# tabs/alerts_tab.py — Вкладка «Оповещения»
+# tabs/alerts_tab.py — Вкладка «Оповещения» для опционов
 
 from datetime import datetime
 
@@ -30,26 +30,25 @@ def render_alerts_tab():
                               key="alerts_view_mode_radio")
         st.session_state.alerts_view_mode = _view_mode
 
-    # Источник — Google Sheets (Зигзаг уже отфильтрован в load_sheet_data)
+    # Источник — Google Sheets
     deposit, tmap, meta, tariff = load_sheet_data()
     if meta.get("error"):
         st.warning(f"⚠ {meta['error']}")
+    
+    # Формируем DataFrame из tmap
     rows = []
     for t, setups in tmap.items():
         for s in setups:
-            a = s.get("a")
-            b = s.get("b")
-            lvl = s.get("level")
-            d = s.get("dir")
-            # Для опционов: BULL → buy=A, sell=B; BEAR → buy=B, sell=A
-            if d == "BULL":
-                buy_lvl, sell_lvl = a, b
-            else:
-                buy_lvl, sell_lvl = b, a
-            rows.append({"Тикер БА": t, "Категория БА": s.get("category", ""),
-                         "Уровень покупок": buy_lvl, "Уровень продаж": sell_lvl,
-                         "Уровень": lvl, "Движение": s.get("move", ""),
-                         "Направление": d})
+            rows.append({
+                "Тикер БА": t,
+                "Категория БА": s.get("category", ""),
+                "A": s.get("a"),
+                "B": s.get("b"),
+                "Уровень покупок": s.get("buy_level"),
+                "Уровень продаж": s.get("sell_level"),
+                "Движение": s.get("move", ""),
+                "Направление": s.get("dir", ""),
+            })
     st.session_state.alerts_df = pd.DataFrame(rows) if rows else None
     st.session_state.alerts_loaded_at = datetime.now().strftime("%H:%M:%S")
     st.caption(f"Источник: **Google Sheets** · {st.session_state.alerts_loaded_at} · «Зигзаг» исключён")
@@ -89,6 +88,8 @@ def render_alerts_tab():
                             _last = float(_info_fb["last"])
                 except Exception:
                     pass
+            
+            # Расчет отклонений и активности
             if _last and _last > 0 and _lvl_buy is not None and _lvl_sell is not None:
                 _buy_dev = (_lvl_buy - _last) / _last * 100.0
                 _sell_dev = (_lvl_sell - _last) / _last * 100.0
@@ -97,25 +98,27 @@ def render_alerts_tab():
             else:
                 _buy_dev = _sell_dev = None
                 _buy_active = _sell_active = False
-            _rows_out.append({"ticker": _ticker, "category": _category,
-                              "lvl_buy": _lvl_buy, "lvl_sell": _lvl_sell,
-                              "buy_dev_pct": _buy_dev, "sell_dev_pct": _sell_dev,
-                              "market_price": _last, "move": _move, "dir": _dir,
-                              "buy_active": _buy_active, "sell_active": _sell_active})
+            
+            _rows_out.append({
+                "ticker": _ticker, "category": _category,
+                "lvl_buy": _lvl_buy, "lvl_sell": _lvl_sell,
+                "buy_dev_pct": _buy_dev, "sell_dev_pct": _sell_dev,
+                "market_price": _last, "move": _move, "dir": _dir,
+                "buy_active": _buy_active, "sell_active": _sell_active,
+            })
+        
         _n_total = len(_rows_out)
         _n_quotes = sum(1 for _r in _rows_out if _r["market_price"])
         _n_buy = sum(1 for _r in _rows_out if _r["buy_active"])
         _n_sell = sum(1 for _r in _rows_out if _r["sell_active"])
+        
         _s1, _s2, _s3, _s4 = st.columns(4)
-        with _s1:
-            st.metric("Всего", _n_total)
-        with _s2:
-            st.metric("Цены", _n_quotes)
-        with _s3:
-            st.metric("Покупка", _n_buy)
-        with _s4:
-            st.metric("Продажа", _n_sell)
+        with _s1: st.metric("Всего", _n_total)
+        with _s2: st.metric("Цены", _n_quotes)
+        with _s3: st.metric("Покупка", _n_buy)
+        with _s4: st.metric("Продажа", _n_sell)
         st.caption("🔄 30 сек · CLOSE D1")
+        
         if st.session_state.alerts_view_mode == "Карточки":
             for _r in _rows_out:
                 _dir_html = f'<span style="font-size:.6rem;color:#5a6b78;">{"🟩 BULL" if _r.get("dir")=="BULL" else "🟥 BEAR" if _r.get("dir")=="BEAR" else ""}</span>'
@@ -160,48 +163,4 @@ def render_alerts_tab():
                                     background:{'#0a8f3c' if _r['buy_active'] else '#e6e9ec'};
                                     color:{'#ffffff' if _r['buy_active'] else '#5a6b78'};
                                     letter-spacing:.05em;">
-                            {'✓' if _r['buy_active'] else '·'} ПОКУПКА
-                        </div>
-                        <div style="flex:1; text-align:center; padding:5px;
-                                    border-radius:6px; font-size:.78rem; font-weight:700;
-                                    background:{'#0a8f3c' if _r['sell_active'] else '#e6e9ec'};
-                                    color:{'#ffffff' if _r['sell_active'] else '#5a6b78'};
-                                    letter-spacing:.05em;">
-                            {'✓' if _r['sell_active'] else '·'} ПРОДАЖА
-                        </div>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
-        else:
-            _tbl_rows = []
-            for _r in _rows_out:
-                _tbl_rows.append({"Тикер": _r["ticker"], "Кат.": _r["category"],
-                                  "Напр.": "🟩" if _r.get("dir")=="BULL" else "🟥" if _r.get("dir")=="BEAR" else "—",
-                                  "Движ.": _r.get("move", ""),
-                                  "Покупка": _r["lvl_buy"], "ΔП%": _r["buy_dev_pct"],
-                                  "Продажа": _r["lvl_sell"], "ΔПр%": _r["sell_dev_pct"],
-                                  "Цена": _r["market_price"], "✓П": _r["buy_active"],
-                                  "✓Пр": _r["sell_active"]})
-            _df_out = pd.DataFrame(_tbl_rows)
-            def _style_alert_row(_row):
-                _styles = []
-                for _col in _row.index:
-                    _style = ""
-                    if _col in ("✓П", "✓Пр"):
-                        if _row[_col] is True:
-                            _style = "background-color:#0a8f3c;color:#ffffff;font-weight:700;"
-                    elif _col == "ΔП%" and _row[_col] is not None:
-                        _style = "color:#00a651;font-weight:700;" if _row[_col] <= 0 else "color:#d32f2f;"
-                    elif _col == "ΔПр%" and _row[_col] is not None:
-                        _style = "color:#00a651;font-weight:700;" if _row[_col] >= 0 else "color:#d32f2f;"
-                    _styles.append(_style)
-                return _styles
-            st.dataframe(
-                _df_out.style.apply(_style_alert_row, axis=1).format({
-                    "Покупка": "{:,.2f}", "Продажа": "{:,.2f}", "ΔП%": "{:+.2f}%",
-                    "ΔПр%": "{:+.2f}%", "Цена": "{:,.2f}",
-                    "✓П": lambda v: "✓" if v else "·", "✓Пр": lambda v: "✓" if v else "·",
-                }, na_rep="—"),
-                use_container_width=True, hide_index=True,
-                height=min(120 + 30 * len(_df_out), 480))
-    _render_alerts_live()
+                            {'✓' if _r['buy
