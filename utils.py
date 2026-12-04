@@ -1,4 +1,4 @@
-# utils.py — утилиты, форматы, зоны A/B для опционов
+# utils.py — утилиты, форматы, зоны A/B для ОПЦИОНОВ (BULL/BEAR)
 
 from __future__ import annotations
 import math
@@ -117,8 +117,8 @@ def format_series_label(expiry_str: str) -> str:
 
 # ── Зоны A/B для ОПЦИОНОВ ──
 # Новая логика:
-# A < B → бычий сценарий: зона 1 = покупка Call ИЛИ продажа Put
-# A > B → медвежий сценарий: зона 1 = продажа Call ИЛИ покупка Put
+# A < B → бычий сценарий (BULL): зона 1 = покупка Call ИЛИ продажа Put
+# A > B → медвежий сценарий (BEAR): зона 1 = продажа Call ИЛИ покупка Put
 
 def zone_bands(a: float, b: float) -> tuple[float, float]:
     p1 = a + (b - a) / 3.0
@@ -130,9 +130,6 @@ def determine_zone(price, a, b) -> tuple[int | None, dict | None]:
         return None, None
     p1, p2 = zone_bands(a, b)
     lo, hi = min(a, b), max(a, b)
-    # Для опционов: направление определяется отношением A и B
-    # A < B → бычий (Call buying / Put selling)
-    # A > B → медвежий (Call selling / Put buying)
     info = {"a": a, "b": b, "p1": p1, "p2": p2, "lo": lo, "hi": hi,
             "dir": "BULL" if a < b else "BEAR"}
     if price < lo or price > hi:
@@ -402,7 +399,11 @@ def build_summary(tmap: dict, prices: dict) -> list[dict]:
                 "dir": s["dir"], "zone": z,
                 "outside": (info or {}).get("outside"),
                 "price": price, "decimals": 2,
-                "level": s.get("level"), "state": level_state(price, s),
+                "level": s.get("buy_level") if s.get("dir") == "BULL" else s.get("sell_level"),
+                "state": level_state(price, {
+                    "level": s.get("buy_level") if s.get("dir") == "BULL" else s.get("sell_level"),
+                    "a": s["a"], "dir": s["dir"]
+                }),
                 "a": s["a"], "b": s["b"], "move": s.get("move"),
             })
     return out
