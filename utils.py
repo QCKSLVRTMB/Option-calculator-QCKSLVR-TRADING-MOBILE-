@@ -1,11 +1,6 @@
-# utils.py — утилиты, HTTP-клиент ISS, резолвер кодов, зоны A/B, payoff
-# ВАЖНО: этот файл НЕ импортирует ничего из проекта — только stdlib + numpy/pandas/requests/streamlit
+# utils.py — самодостаточный модуль: HTTP, резолвер, форматы, payoff, комиссии
 from __future__ import annotations
-import math
-import re
-import time
-import uuid
-import urllib3
+import math, re, time, uuid, urllib3
 from datetime import datetime, date, timedelta
 
 import numpy as np
@@ -73,20 +68,13 @@ MOEX_INSTRUMENTS = {
 DEFAULT_COMM_OPTIONS_PCT = 3.0
 DEFAULT_COMM_OPTIONS_MIN = 20.0
 
-# Лотность по категориям (MOEX)
-LOT_SIZES = {
-    "Акция": 10,    # опционы на акции — 10 акций в лоте
-    "Фьючерс": 1,
-    "Валюта": 1,
-    "Товар": 1,
-    "Индекс": 1,
-}
+LOT_SIZES = {"Акция": 10, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1}
 
-# ── HTTP-клиент ISS (встроен в utils, чтобы не было внешних модулей) ──
+# ── HTTP-клиент ISS ──
 @st.cache_resource(show_spinner=False)
 def _session() -> requests.Session:
     s = requests.Session()
-    s.verify = False  # сертификаты Минцифры
+    s.verify = False
     s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
     s.mount("https://", HTTPAdapter(
         max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
@@ -114,7 +102,7 @@ def iss_get_json(url, params=None, timeout=20):
     except Exception:
         return None
 
-# ── Резолвер кодов активов ──
+# ── Резолвер кодов ──
 _OPTION_CALC_ASSETS = None
 _OPTION_CALC_ASSETS_TS = 0.0
 
@@ -420,10 +408,6 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
 def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
-    """
-    Расчет P&L на экспирации БЕЗ комиссии (как на бирже MOEX).
-    Умножает на lot_size для корректного отображения.
-    """
     S = np.asarray(S_values, dtype=float)
     pnl = np.zeros_like(S)
     all_expiries = []
@@ -446,10 +430,8 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             continue
         qty = int(p.get("Кол-во", 0))
         entry = float(p.get("Цена", 0))
-        # Лотность
         atype = p.get("_atype", "Акция")
         lot_size = LOT_SIZES.get(atype, 1)
-        # Комиссия НЕ учитывается в payoff (как на бирже)
         if p.get("Опцион") == "БА":
             pnl += (S - entry) * qty * lot_size
             continue
@@ -465,7 +447,7 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
                 leg_expiry = None
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            pnl += (intrinsic - entry) * qty * lot_size  # БЕЗ комиссии
+            pnl += (intrinsic - entry) * qty * lot_size
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
             opt_type = "call" if p["Опцион"] == "Call" else "put"
@@ -473,11 +455,10 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             r_leg = float(p.get("_r", 0.0) or 0.0)
             q_leg = float(p.get("_q", 0.0) or 0.0)
             price_at_anchor = np.array([_bs_price_np(Si, K, T_remaining, r_leg, vol_leg, q_leg, opt_type) for Si in S])
-            pnl += (price_at_anchor - entry) * qty * lot_size  # БЕЗ комиссии
+            pnl += (price_at_anchor - entry) * qty * lot_size
     return pnl
 
 def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anchor_expiry=None):
-    """Точки безубыточности БЕЗ комиссии (как на бирже)."""
     prices = np.linspace(price_min, price_max, n)
     pnl = compute_payoff(positions, prices, comm_func=None, anchor_expiry=anchor_expiry)
     be = []
@@ -488,26 +469,133 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
                 be.append(float(prices[i - 1] + (prices[i] - prices[i - 1]) * (-pnl[i - 1]) / denom))
     return be
 
-# ── Комиссии (ОТ ОБОРОТА, не от цены) ──
+# ── Комиссии (от оборота) ──
 def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN,
                     qty=1, atype="Акция"):
-    """
-    Комиссия от ОБОРОТА (не от цены!).
-    turnover = price × qty × lot_size
-    """
     if premium is None or premium <= 0:
         return 0.0
     lot = LOT_SIZES.get(atype, 1)
     turnover = abs(premium) * abs(qty) * lot
     return max((pct / 100.0) * turnover, min_comm)
 
-def calc_commission_for_position(price, qty, atype="Акция",
-                                  pct=DEFAULT_COMM_OPTIONS_PCT,
-                                  min_comm=DEFAULT_COMM_OPTIONS_MIN):
-    """Удобная функция для расчета комиссии по позиции."""
-    lot_size = LOT_SIZES.get(atype, 1)
-    turnover = abs(price) * abs(qty) * lot_size
-    return calc_commission(turnover, pct, min_comm)
+# ── Дивиденды / G-кривая ──
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_dividends_smartlab() -> pd.DataFrame:
+    url = "https://smart-lab.ru/dividends/index/order_by_ticker/desc/"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    try:
+        r = requests.get(url, headers=headers, timeout=20, verify=False)
+        r.raise_for_status()
+    except Exception:
+        return pd.DataFrame(columns=["ticker", "dividend_rub", "record_date", "stock_price"])
+    rows = re.findall(r'<tr[^>]*>(.*?)</tr>', r.text, flags=re.DOTALL | re.IGNORECASE)
+    records = []
+    for row_html in rows:
+        cells = re.findall(r'<td[^>]*>(.*?)</td>', row_html, flags=re.DOTALL | re.IGNORECASE)
+        if len(cells) < 10:
+            continue
+        clean = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
+        ticker = clean[1].upper() if len(clean) > 1 else ""
+        if not ticker or not re.match(r'^[A-Z0-9]+$', ticker):
+            continue
+        try:
+            dividend = float(clean[3].replace(",", ".").replace(" ", ""))
+        except Exception:
+            continue
+        date_str = None
+        for idx in (7, 6, 8):
+            if idx < len(clean) and re.match(r'\d{2}\.\d{2}\.\d{4}', clean[idx]):
+                date_str = clean[idx]
+                break
+        if not date_str:
+            continue
+        try:
+            record_date = datetime.strptime(date_str, "%d.%m.%Y").date()
+        except Exception:
+            continue
+        stock_price = None
+        try:
+            stock_price = float(clean[9].replace(",", ".").replace(" ", "").replace("₽", ""))
+        except Exception:
+            pass
+        records.append({"ticker": ticker, "dividend_rub": dividend,
+                        "record_date": record_date, "stock_price": stock_price})
+    return pd.DataFrame(records)
+
+def get_dividend_yield_for_ticker(ticker: str, expiry_str: str):
+    df = fetch_dividends_smartlab()
+    if df.empty:
+        return None, None, None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+    except Exception:
+        return None, None, None
+    candidates = df[(df["ticker"] == ticker.upper()) & (df["record_date"] <= exp_date)
+                    & (df["record_date"] >= date.today())]
+    if candidates.empty:
+        return None, None, None
+    row = candidates.sort_values("record_date").iloc[0]
+    div = float(row["dividend_rub"])
+    price = row["stock_price"]
+    if price is None or price <= 0:
+        return None, None, None
+    return div / price, float(price), row["record_date"]
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_g_curve_params():
+    url = "https://iss.moex.com/iss/engines/stock/zcyc/securities.json"
+    data = iss_get_json(url, timeout=15)
+    if data is None:
+        return None
+    params = data.get('params', {})
+    columns, values = params.get('columns', []), params.get('data', [])
+    if not columns or not values:
+        return None
+    df = pd.DataFrame(values, columns=columns)
+    row = df.iloc[0]
+    try:
+        return {'beta0': float(row['B1']), 'beta1': float(row['B2']),
+                'beta2': float(row['B3']), 'tau': float(row['T1']),
+                'g': [float(row[f'G{i}']) for i in range(1, 10)]}
+    except Exception:
+        return None
+
+_GC_A = [0.0, 0.4, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0]
+_GC_B = [0.4, 0.6, 1.0, 1.6, 2.4, 4.0, 6.4, 9.6, 16.0]
+
+def g_curve_yield(t_years: float, p: dict):
+    if p is None or t_years <= 0:
+        return None
+    b0, b1, b2, tau = p['beta0'], p['beta1'], p['beta2'], p['tau']
+    g = p['g']
+    if tau <= 0:
+        tau = 1.0
+    exp_term = math.exp(-t_years / tau)
+    frac = (1 - exp_term) * tau / t_years
+    term4 = 0.0
+    for i in range(9):
+        if _GC_B[i] != 0:
+            term4 += g[i] * math.exp(-((t_years - _GC_A[i]) ** 2) / (_GC_B[i] ** 2))
+    raw = b0 + b1 * frac + b2 * (frac - exp_term) + term4
+    rate_pct = raw / 10000.0
+    if rate_pct < 0.5 or rate_pct > 50:
+        rate_pct = raw / 100.0 if raw > 100 else raw
+    return rate_pct
+
+def get_risk_free_rate_for_expiry(expiry_str: str, current_str: str = None):
+    params = fetch_g_curve_params()
+    if params is None:
+        return None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+        cur_date = (datetime.strptime(current_str, "%Y-%m-%d").date()
+                    if current_str else date.today())
+        days = (exp_date - cur_date).days
+        if days <= 0:
+            return None
+        return round(g_curve_yield(days / 365.0, params), 4)
+    except Exception:
+        return None
 
 # ── Сводка ──
 def build_summary(tmap: dict, prices: dict) -> list[dict]:
