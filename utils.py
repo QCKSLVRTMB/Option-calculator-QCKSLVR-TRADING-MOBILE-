@@ -1,20 +1,20 @@
-# utils.py — утилиты, форматы, зоны A/B, payoff, графики
+# utils.py — утилиты, форматы, зоны A/B для опционов
 
 from __future__ import annotations
 import math
 import re
+import uuid
 from datetime import datetime, date, timedelta
 
 import numpy as np
 import pandas as pd
-import streamlit as st
 
 # ── Константы ──
 ASSET_TYPE_MAP = {
     'Фьючерс': 'futures', 'Акция': 'share', 'Валюта': 'currency',
     'Товар': 'commodity', 'Индекс': 'index',
 }
-DEFAULT_COMM_OPTIONS_PCT = 3.0
+DEFAULT_COMM_OPTIONS_PCT = 0.05
 DEFAULT_COMM_OPTIONS_MIN = 20.0
 BELL = "🔔"
 ZONE_EMOJI = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣"}
@@ -115,7 +115,11 @@ def format_series_label(expiry_str: str) -> str:
     except Exception:
         return f"⚪ {expiry_str}"
 
-# ── Зоны A/B (как в "11") ──
+# ── Зоны A/B для ОПЦИОНОВ ──
+# Новая логика:
+# A < B → бычий сценарий: зона 1 = покупка Call ИЛИ продажа Put
+# A > B → медвежий сценарий: зона 1 = продажа Call ИЛИ покупка Put
+
 def zone_bands(a: float, b: float) -> tuple[float, float]:
     p1 = a + (b - a) / 3.0
     p2 = a + 2.0 * (b - a) / 3.0
@@ -126,24 +130,50 @@ def determine_zone(price, a, b) -> tuple[int | None, dict | None]:
         return None, None
     p1, p2 = zone_bands(a, b)
     lo, hi = min(a, b), max(a, b)
+    # Для опционов: направление определяется отношением A и B
+    # A < B → бычий (Call buying / Put selling)
+    # A > B → медвежий (Call selling / Put buying)
     info = {"a": a, "b": b, "p1": p1, "p2": p2, "lo": lo, "hi": hi,
-            "dir": "LONG" if a < b else "SHORT"}
+            "dir": "BULL" if a < b else "BEAR"}
     if price < lo or price > hi:
         info["outside"] = "below" if price < lo else "above"
         return None, info
     info["outside"] = None
-    if a < b:
+    if a < b:  # бычий: цена растёт от A к B
         z = 1 if price <= p1 else (2 if price <= p2 else 3)
-    else:
+    else:  # медвежий: цена падает от A к B
         z = 1 if price >= p1 else (2 if price >= p2 else 3)
     return z, info
 
+def get_option_strategy(zone: int, direction: str) -> str:
+    """
+    Возвращает стратегию для опционов по зоне и направлению.
+    direction: "BULL" (A<B) или "BEAR" (A>B)
+    """
+    if direction == "BULL":
+        # Бычий сценарий: цена растёт от A к B
+        if zone == 1:
+            return "Покупка Call / Продажа Put"
+        elif zone == 2:
+            return "Покупка Call (×0.5) / Продажа Put (×0.5)"
+        else:
+            return "Запрет входа (зона 3)"
+    else:  # BEAR
+        # Медвежий сценарий: цена падает от A к B
+        if zone == 1:
+            return "Продажа Call / Покупка Put"
+        elif zone == 2:
+            return "Продажа Call (×0.5) / Покупка Put (×0.5)"
+        else:
+            return "Запрет входа (зона 3)"
+    return "—"
+
 def level_state(price, setup: dict) -> str:
-    """Для опционов: 'уровень' = уровень покупок (LONG) или продаж (SHORT)."""
+    """Для опционов: уровень = уровень покупок (BULL) или продаж (BEAR)."""
     lvl, a, d = setup.get("level"), setup.get("a"), setup.get("dir")
     if price is None or lvl is None or a is None or d is None:
         return "none"
-    if d == "LONG":
+    if d == "BULL":
         if price < a:
             return "expired"
         return "reached" if price <= lvl else "armed"
@@ -159,7 +189,7 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
     def y(v: float) -> float:
         return max(0.0, min(100.0, (hi - v) / span * 100.0))
     a, b, p1, p2 = info["a"], info["b"], info["p1"], info["p2"]
-    long = a < b
+    bull = a < b
     def band(v_from, v_to, z):
         top = y(max(v_from, v_to)); bot = y(min(v_from, v_to))
         return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
@@ -170,16 +200,16 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
     if level is not None and lo <= level <= hi:
         cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
         level_line = f'<div class="lad-level {cls}" style="top:{y(level):.3f}%"><span>{BELL if lvl_state == "reached" else ""}</span></div>'
-    top_label = "B" if long else "A"
-    bot_label = "A" if long else "B"
-    mid_hi_v, mid_lo_v = (p2, p1) if long else (p1, p2)
+    top_label = "B" if bull else "A"
+    bot_label = "A" if bull else "B"
+    mid_hi_v, mid_lo_v = (p2, p1) if bull else (p1, p2)
     axis = (
         f'<div class="lad-tick end" style="top:{y(hi):.3f}%"><b>{top_label}</b> {fmt_px(hi, decimals)}</div>'
         f'<div class="lad-tick" style="top:{y(mid_hi_v):.3f}%">{fmt_px(mid_hi_v, decimals)}</div>'
         f'<div class="lad-tick" style="top:{y(mid_lo_v):.3f}%">{fmt_px(mid_lo_v, decimals)}</div>'
         f'<div class="lad-tick end" style="top:{y(lo):.3f}%"><b>{bot_label}</b> {fmt_px(lo, decimals)}</div>'
     )
-    return f'<div class="ladder{" is-short" if not long else ""}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
+    return f'<div class="ladder{" is-short" if not bull else ""}"><div class="lad-bar">{bands}{level_line}{price_line}</div><div class="lad-axis">{axis}</div></div>'
 
 # ── Black-Scholes / payoff ──
 def _months_between(d1: date, d2: date) -> float:
@@ -286,7 +316,6 @@ def _side_internal(side_ui: str) -> str:
     return {"Покупка": "Buy", "Продажа": "Sell"}.get(side_ui, side_ui)
 
 def _new_position_id() -> str:
-    import uuid
     return uuid.uuid4().hex[:8]
 
 # ── Справка инструментов ──
@@ -340,7 +369,15 @@ def _get_engine_market(asset_type_ui: str):
         return "stock", "index"
     return "stock", "shares"
 
-# ── Комиссии (простой расчёт) ──
+def resolve_underlying_secid(asset_code: str, asset_type_ui: str):
+    if asset_type_ui == "Акция":
+        return asset_code.upper()
+    if asset_type_ui == "Индекс":
+        idx_map = {"RTS": "RTSI", "MIX": "IMOEX"}
+        return idx_map.get(asset_code.upper(), asset_code.upper())
+    return asset_code.upper()
+
+# ── Комиссии ──
 def calc_commission(premium, instrument_type="Опцион",
                     min_comm_options=DEFAULT_COMM_OPTIONS_MIN,
                     comm_options_pct=DEFAULT_COMM_OPTIONS_PCT):
@@ -351,7 +388,7 @@ def calc_commission(premium, instrument_type="Опцион",
         return max((comm_options_pct / 100.0) * premium, min_comm_options)
     return 0.0
 
-# ── Сводка по активам (для сайдбара) ──
+# ── Сводка по активам ──
 def build_summary(tmap: dict, prices: dict) -> list[dict]:
     out = []
     for t, setups in tmap.items():
