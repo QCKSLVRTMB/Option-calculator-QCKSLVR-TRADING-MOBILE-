@@ -1,4 +1,4 @@
-# data_loaders.py — MOEX ISS + Google Sheets (тонкий слой поверх utils)
+# data_loaders.py — MOEX ISS + Google Sheets
 from __future__ import annotations
 import re
 import time
@@ -9,7 +9,6 @@ import pandas as pd
 import requests
 import streamlit as st
 
-# Импортируем ВСЁ из utils — там уже есть HTTP-клиент и резолвер
 from utils import (
     iss_get, iss_get_json,
     parse_number, normalize_move, _norm, _get_engine_market,
@@ -20,7 +19,6 @@ from utils import (
     fmt_px, fmt_n,
 )
 
-# Реэкспорт для tabs/*.py
 __all__ = [
     "load_sheet_data", "load_option_commissions", "resolve_commission",
     "get_asset_code_and_type", "fetch_optionseries", "fetch_all_series_for_asset",
@@ -39,7 +37,6 @@ COMMISSIONS_OPT_URL = (
     f"?tqx=out:csv&sheet={quote('Комиссии опционов')}"
 )
 
-# ── Google Sheets: основной лист ──
 @st.cache_data(ttl=900, show_spinner=False)
 def load_sheet_data():
     deposit = 100_000.0
@@ -118,7 +115,6 @@ def load_sheet_data():
     meta["ok"] = True
     return deposit, tmap, meta, tariff_name
 
-# ── Google Sheets: комиссии опционов ──
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_option_commissions():
     book = {}
@@ -175,7 +171,6 @@ def resolve_commission(tariff_name, book, default_pct, default_min):
             return rec["pct"], rec["min"], name, True
     return default_pct, default_min, tariff_name, False
 
-# ── Опционные серии / доска ──
 def get_asset_code_and_type(asset_input, asset_type_ui):
     return resolve_option_calc_code(asset_input, asset_type_ui)
 
@@ -312,7 +307,6 @@ def fetch_series_overview(asset, asset_type_ui):
                      "_series_code": s["code"]})
     return pd.DataFrame(rows)
 
-# ── Бары (с удалением выходных) ──
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     if not secid:
@@ -385,7 +379,6 @@ def fetch_last_price_from_iss(secid, asset_type_ui):
             return {"last": float(val)}
     return {"last": None}
 
-# ── Данные БА с ISS ──
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_futures_info_iss(secid):
     if not secid:
