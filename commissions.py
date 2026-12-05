@@ -1,7 +1,7 @@
 # commissions.py — разрешение тарифа и расчёт комиссий
 from utils import DEFAULT_COMM_OPTIONS_PCT, DEFAULT_COMM_OPTIONS_MIN, LOT_SIZES
 
-def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float) -> tuple[float, float, str, bool]:
+def resolve_commission(tariff_name: str, book: dict, default_pct: float, default_min: float):
     if not tariff_name:
         return default_pct, default_min, "", False
     if tariff_name in book:
@@ -16,9 +16,7 @@ def resolve_commission(tariff_name: str, book: dict, default_pct: float, default
 def calc_option_commission(premium: float, qty: int = 1, atype: str = "Акция",
                            pct: float = DEFAULT_COMM_OPTIONS_PCT,
                            min_comm: float = DEFAULT_COMM_OPTIONS_MIN) -> float:
-    """
-    Комиссия от оборота: price × qty × lot_size.
-    """
+    """Комиссия от оборота: price × qty × lot_size."""
     if premium is None or premium <= 0:
         return 0.0
     lot = LOT_SIZES.get(atype, 1)
