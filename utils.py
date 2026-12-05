@@ -1,4 +1,5 @@
-# utils.py — самодостаточный модуль: HTTP, резолвер, форматы, payoff, комиссии
+# utils.py — самодостаточный модуль: HTTP-клиент ISS, резолвер кодов,
+# форматы, зоны A/B, payoff, комиссии, дивиденды, G-кривая
 from __future__ import annotations
 import math, re, time, uuid, urllib3
 from datetime import datetime, date, timedelta
@@ -68,7 +69,8 @@ MOEX_INSTRUMENTS = {
 DEFAULT_COMM_OPTIONS_PCT = 3.0
 DEFAULT_COMM_OPTIONS_MIN = 20.0
 
-LOT_SIZES = {"Акция": 10, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1}
+# Лотность всегда = 1 (трейдер сам указывает кол-во контрактов)
+LOT_SIZES = {"Акция": 1, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1}
 
 # ── HTTP-клиент ISS ──
 @st.cache_resource(show_spinner=False)
@@ -77,7 +79,8 @@ def _session() -> requests.Session:
     s.verify = False
     s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
     s.mount("https://", HTTPAdapter(
-        max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
+        max_retries=Retry(total=3, backoff_factor=0.5,
+                          status_forcelist=(429, 500, 502, 503, 504)),
         pool_maxsize=8))
     return s
 
@@ -134,7 +137,8 @@ def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
     assets = _load_option_calc_assets()
     if assets:
         wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
-        supported = {(a.get("asset_code"), a.get("asset_type"), a.get("asset_subtype")) for a in assets}
+        supported = {(a.get("asset_code"), a.get("asset_type"),
+                      a.get("asset_subtype")) for a in assets}
         for atype, sub in wanted:
             if (ticker, atype, sub) in supported:
                 return ticker, atype
@@ -167,7 +171,10 @@ def parse_number(val) -> float | None:
     if not s or s in {"-", "+", ".", ","}:
         return None
     if "," in s and "." in s:
-        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
     else:
         s = s.replace(",", ".")
     try:
@@ -367,7 +374,8 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
         return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
     bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
     oor = info.get("outside") is not None
-    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    oor_cls = " oor" if oor else ""
+    price_line = f'<div class="lad-price{oor_cls}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
     level_line = ""
     if level is not None and lo <= level <= hi:
         cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
@@ -408,6 +416,7 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
 def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
+    """Payoff БЕЗ комиссии (как на бирже MOEX)."""
     S = np.asarray(S_values, dtype=float)
     pnl = np.zeros_like(S)
     all_expiries = []
@@ -430,10 +439,8 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             continue
         qty = int(p.get("Кол-во", 0))
         entry = float(p.get("Цена", 0))
-        atype = p.get("_atype", "Акция")
-        lot_size = LOT_SIZES.get(atype, 1)
         if p.get("Опцион") == "БА":
-            pnl += (S - entry) * qty * lot_size
+            pnl += (S - entry) * qty
             continue
         K = float(p["Страйк"]) if p.get("Страйк") is not None else 0
         if K == 0:
@@ -447,7 +454,7 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
                 leg_expiry = None
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            pnl += (intrinsic - entry) * qty * lot_size
+            pnl += (intrinsic - entry) * qty
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
             opt_type = "call" if p["Опцион"] == "Call" else "put"
@@ -455,10 +462,11 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
             r_leg = float(p.get("_r", 0.0) or 0.0)
             q_leg = float(p.get("_q", 0.0) or 0.0)
             price_at_anchor = np.array([_bs_price_np(Si, K, T_remaining, r_leg, vol_leg, q_leg, opt_type) for Si in S])
-            pnl += (price_at_anchor - entry) * qty * lot_size
+            pnl += (price_at_anchor - entry) * qty
     return pnl
 
 def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anchor_expiry=None):
+    """Точки безубыточности БЕЗ комиссии."""
     prices = np.linspace(price_min, price_max, n)
     pnl = compute_payoff(positions, prices, comm_func=None, anchor_expiry=anchor_expiry)
     be = []
@@ -472,6 +480,7 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
 # ── Комиссии (от оборота) ──
 def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN,
                     qty=1, atype="Акция"):
+    """Комиссия от оборота: price × qty × lot_size."""
     if premium is None or premium <= 0:
         return 0.0
     lot = LOT_SIZES.get(atype, 1)
