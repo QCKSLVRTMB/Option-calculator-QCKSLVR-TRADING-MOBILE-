@@ -1,5 +1,4 @@
-# utils.py — самодостаточный модуль: HTTP-клиент ISS, резолвер кодов,
-# форматы, зоны A/B, payoff, комиссии, дивиденды, G-кривая
+# utils.py — самодостаточный модуль: HTTP, резолвер, форматы, зоны A/B, payoff, комиссии, HTML-хелперы
 from __future__ import annotations
 import math, re, time, uuid, urllib3
 from datetime import datetime, date, timedelta
@@ -79,8 +78,7 @@ def _session() -> requests.Session:
     s.verify = False
     s.headers.update({"User-Agent": "moex-options-desk/1.0", "Accept": "application/json, */*"})
     s.mount("https://", HTTPAdapter(
-        max_retries=Retry(total=3, backoff_factor=0.5,
-                          status_forcelist=(429, 500, 502, 503, 504)),
+        max_retries=Retry(total=3, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503, 504)),
         pool_maxsize=8))
     return s
 
@@ -137,8 +135,7 @@ def resolve_option_calc_code(asset_input: str, asset_type_ui: str):
     assets = _load_option_calc_assets()
     if assets:
         wanted = _UI_TO_ASSET_TYPES.get(asset_type_ui, [(moex_type, None)])
-        supported = {(a.get("asset_code"), a.get("asset_type"),
-                      a.get("asset_subtype")) for a in assets}
+        supported = {(a.get("asset_code"), a.get("asset_type"), a.get("asset_subtype")) for a in assets}
         for atype, sub in wanted:
             if (ticker, atype, sub) in supported:
                 return ticker, atype
@@ -171,10 +168,7 @@ def parse_number(val) -> float | None:
     if not s or s in {"-", "+", ".", ","}:
         return None
     if "," in s and "." in s:
-        if s.rfind(",") > s.rfind("."):
-            s = s.replace(".", "").replace(",", ".")
-        else:
-            s = s.replace(",", "")
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
     else:
         s = s.replace(",", ".")
     try:
@@ -374,8 +368,7 @@ def zone_ladder_html(info: dict, price: float, level, lvl_state: str, decimals: 
         return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
     bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
     oor = info.get("outside") is not None
-    oor_cls = " oor" if oor else ""
-    price_line = f'<div class="lad-price{oor_cls}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
     level_line = ""
     if level is not None and lo <= level <= hi:
         cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
@@ -416,7 +409,6 @@ def _bs_price_np(S, K, T, r_pct, vol_pct, q_pct, opt_type):
         return max(0.0, S - K) if opt_type == "call" else max(0.0, K - S)
 
 def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = None):
-    """Payoff БЕЗ комиссии (как на бирже MOEX)."""
     S = np.asarray(S_values, dtype=float)
     pnl = np.zeros_like(S)
     all_expiries = []
@@ -466,7 +458,6 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry: str = Non
     return pnl
 
 def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anchor_expiry=None):
-    """Точки безубыточности БЕЗ комиссии."""
     prices = np.linspace(price_min, price_max, n)
     pnl = compute_payoff(positions, prices, comm_func=None, anchor_expiry=anchor_expiry)
     be = []
@@ -480,7 +471,6 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
 # ── Комиссии (от оборота) ──
 def calc_commission(premium, pct=DEFAULT_COMM_OPTIONS_PCT, min_comm=DEFAULT_COMM_OPTIONS_MIN,
                     qty=1, atype="Акция"):
-    """Комиссия от оборота: price × qty × lot_size."""
     if premium is None or premium <= 0:
         return 0.0
     lot = LOT_SIZES.get(atype, 1)
@@ -641,3 +631,103 @@ def sort_summary(items: list[dict], mode: str) -> list[dict]:
             return (2, float("inf"), x["ticker"])
         return sorted(items, key=_lvl_key)
     return sorted(items, key=lambda x: (rank.get(x["state"], 9), x["ticker"], x["dir"]))
+
+
+# ==================================================================
+# ============================ HTML ХЕЛПЕРЫ ============================
+# ==================================================================
+# Эти функции нужны app.py для отрисовки интерфейса
+
+def html_app_title(level_cells: int) -> str:
+    return (
+        '<div class="app-title"><div style="flex:1;min-width:0;">'
+        '<h1>Калькулятор опционов QCKSLVR TRADING</h1>'
+        '<div class="sub">MOEX OPTIONS · RISK DESK · ZONES A/B</div></div>'
+        f'<div class="pulse">уровни <b>{level_cells}</b></div></div>'
+    )
+
+def html_strip(price: str, ticker: str, category: str) -> str:
+    return (
+        '<div class="strip">'
+        f'<div class="cell"><span class="k">Цена</span><span class="v">{price}</span></div>'
+        f'<div class="cell"><span class="k">Тикер</span><span class="v">{ticker}</span></div>'
+        f'<div class="cell"><span class="k">Категория</span><span class="v">{category}</span></div>'
+        '</div>'
+    )
+
+def html_zone_card(zone, direction, price, decimals) -> str:
+    if zone:
+        zt, zl_text = ZONE_LABEL[zone]
+        act_short, act_full = get_option_strategy(zone, direction)
+        return (
+            f'<div class="zone-card z{zone}">'
+            f'<span class="zn">{ZONE_EMOJI[zone]} {zt}</span>'
+            f'<span class="zl">{act_short} · {act_full}</span>'
+            f'<span class="zl">цена {fmt_px(price, decimals)}</span></div>'
+        )
+    return f'<div class="zone-card z0"><span class="zn">▫️ Вне диапазона</span><span class="zl">цена {fmt_px(price, decimals)}</span></div>'
+
+def html_lvl_line(level, lvl_state, direction, price, decimals) -> str:
+    if level is None:
+        return f'<div class="lvl-line off">цена {fmt_px(price, decimals)}</div>'
+    op = "≤" if direction == "BULL" else "≥"
+    if lvl_state == "reached":
+        return f'<div class="lvl-line hit">{BELL} уровень {fmt_px(level, decimals)} отработан ({op})</div>'
+    if lvl_state == "expired":
+        return f'<div class="lvl-line off">уровень {fmt_px(level, decimals)} снят — цена за A</div>'
+    return f'<div class="lvl-line">уровень {fmt_px(level, decimals)} · ждать {fmt_px(abs(price - level), decimals)}</div>'
+
+def html_desk(ladder, src_label, zone_card, lvl_line) -> str:
+    return (
+        '<div class="desk">' + ladder +
+        '<div class="desk-side"><span class="src-tag">' + src_label + '</span>' +
+        zone_card + lvl_line + '</div></div>'
+    )
+
+def html_hit_banner(direction, price, level, move, comment, decimals) -> str:
+    mv = move_tag_html(move)
+    cmt = f' · 💬 <i>{comment}</i>' if comment else ""
+    if direction == "BULL":
+        txt = f"BULL: цена {fmt_px(price, decimals)} ≤ уровень покупок {fmt_px(level, decimals)}{mv}{cmt} — сигнал (покупка Call / продажа Put)"
+    else:
+        txt = f"BEAR: цена {fmt_px(price, decimals)} ≥ уровень продаж {fmt_px(level, decimals)}{mv}{cmt} — сигнал (покупка Put / продажа Call)"
+    return f'<div class="hit-banner"><span class="b">{BELL}</span><span>{txt}</span></div>'
+
+def html_sum_row(x) -> str:
+    zn = ZONE_EMOJI.get(x["zone"], "▫️")
+    em = DIR_EMOJI.get(x["dir"], "")
+    mv = move_tag_html(x.get("move"))
+    act = x.get("act", "—")
+    mark = ""
+    if x["state"] == "reached":
+        mark = f'<span class="bell">{BELL} {fmt_px(x["level"], 2)}</span>'
+    elif x["state"] == "expired":
+        mark = '<span class="off">снят</span>'
+    hot = " hot" if x["state"] == "reached" else ""
+    hint = f'{x["ticker"]} · {x["dir"]} · A {fmt_px(x["a"], 2)} / B {fmt_px(x["b"], 2)}'
+    return (
+        f'<div class="sum-row{hot}" title="{hint}">'
+        f'<span class="tk">{em} {x["ticker"]}</span>'
+        f'<span class="cat">{x["category"]}</span>{mv}'
+        f'<span class="zn">{zn}</span>'
+        f'<span class="act">{act}</span>{mark}</div>'
+    )
+
+def html_levels_block(setups, decimals) -> str:
+    if not setups:
+        return '<div class="ref"><div class="ref-row">Тикера нет в таблице</div></div>'
+    rows = []
+    for s in setups:
+        cls = "🟩" if s.get("dir") == "BULL" else "🟥"
+        a_t = fmt_px(s.get("a"), decimals)
+        b_t = fmt_px(s.get("b"), decimals)
+        bl = fmt_px(s.get("buy_level"), decimals) if s.get("buy_level") is not None else "—"
+        sl = fmt_px(s.get("sell_level"), decimals) if s.get("sell_level") is not None else "—"
+        mv = move_tag_html(s.get("move"))
+        cmt = f' · 💬 <i>{s["comment"]}</i>' if s.get("comment") else ""
+        dir_val = s.get("dir") or "—"
+        rows.append(
+            f'<div class="ref-row"><b>{cls} {dir_val}</b> '
+            f'A {a_t} · B {b_t} · ур.п {bl} · ур.с {sl}{mv}{cmt}</div>'
+        )
+    return '<div class="ref">' + "".join(rows) + '</div>'
