@@ -1,5 +1,4 @@
-# tabs/position_tab.py — Вкладка «Позиция»
-
+# tabs/position_tab.py — Вкладка «Позиция» с выбором серии для календарного спреда
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -9,13 +8,10 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 from data_loaders import (fetch_bars, get_last_close_price, fetch_optionboard,
-                          fetch_all_series_for_asset, fetch_futures_contracts_list,
-                          fetch_futures_info_iss, fetch_ba_iss_info,
-                          resolve_underlying_secid)
+                          fetch_all_series_for_asset, resolve_underlying_secid)
 from utils import (format_series_label, _side_internal, _side_from_qty,
-                   _new_position_id, _bs_price_np, _months_between,
-                   compute_payoff, find_breakevens, _get_engine_market,
-                   calc_commission, LOT_SIZES)
+                   _new_position_id, compute_payoff, find_breakevens,
+                   _get_engine_market, calc_commission, LOT_SIZES)
 
 _PLOTLY_STATIC_CONFIG = {
     'staticPlot': True, 'displayModeBar': False, 'displaylogo': False,
@@ -27,14 +23,49 @@ _PLOTLY_HOVER_CONFIG = {
 }
 
 
-def render_position_tab(comm_pct, comm_min):
+def render_position_tab(comm_pct, comm_min, setups=None):
     _asset_now = st.session_state.get("global_ticker", "Si")
     _atype_now = st.session_state.get("global_category", "Фьючерс")
 
     if "positions" not in st.session_state:
         st.session_state.positions = []
 
-    # 🔧 Комиссия от оборота (price × qty × lot)
+    # 🔧 ВЫБОР СЕРИИ ДЛЯ КАЛЕНДАРНОГО СПРЕДА
+    st.markdown("### 📅 Выбор серии опциона")
+    _all_series = fetch_all_series_for_asset(_asset_now, _atype_now) or []
+    
+    if _all_series:
+        _series_labels = [format_series_label(s["expiry"]) for s in _all_series]
+        _series_by_label = {lab: s for lab, s in zip(_series_labels, _all_series)}
+        
+        # Текущая выбранная серия
+        _current_series = st.session_state.get("board_series_code", "")
+        _current_idx = 0
+        for _i, _s in enumerate(_all_series):
+            if _s.get("code") == _current_series:
+                _current_idx = _i
+                break
+        
+        _selected_series_label = st.selectbox(
+            "Серия опциона",
+            _series_labels,
+            index=_current_idx,
+            key="position_series_select",
+            help="Выберите серию для торговли (календарный спред)"
+        )
+        
+        _selected_series = _series_by_label[_selected_series_label]
+        st.session_state["board_series_code"] = _selected_series["code"]
+        st.session_state["board_expiry"] = _selected_series["expiry"]
+        
+        st.caption(f"Выбрана серия: **{_selected_series_label}** (код: {_selected_series['code']})")
+    else:
+        st.warning(f"Нет доступных серий для {_asset_now} ({_atype_now})")
+        return
+
+    _series_now = st.session_state.get("board_series_code", "")
+    _expiry_now = st.session_state.get("board_expiry", "")
+
     def _calc_comm(price, qty=1, instr_type="Опцион", atype=None):
         if atype is None:
             atype = instr_type if instr_type in LOT_SIZES else "Акция"
@@ -60,24 +91,15 @@ def render_position_tab(comm_pct, comm_min):
     # ── Добавить позицию ──
     with st.container(border=True):
         st.markdown("**➕ Добавить позицию**")
-        _series_now = st.session_state.get("board_series_code", "")
-        _expiry_now = st.session_state.get("board_expiry", "")
         if not (_asset_now and _atype_now and _series_now):
-            st.warning("Сначала выберите актив и серию на вкладке «Доска».")
+            st.warning("Сначала выберите актив и серию.")
         else:
-            _all_series = fetch_all_series_for_asset(_asset_now, _atype_now) or st.session_state.get("board_series_list", [])
-            _series_labels = [format_series_label(s["expiry"]) for s in _all_series]
-            _series_by_label = {lab: s for lab, s in zip(_series_labels, _all_series)}
-            _default_series_idx = 0
-            for _i, _s in enumerate(_all_series):
-                if _s.get("code") == _series_now:
-                    _default_series_idx = _i
-                    break
             try:
                 board = fetch_optionboard(_asset_now, _atype_now, _series_now)
             except Exception as e:
                 st.error(f"Не удалось загрузить доску: {e}")
                 board = None
+            
             if board:
                 calls = board.get('call') or []
                 puts = board.get('put') or []
@@ -178,9 +200,8 @@ def render_position_tab(comm_pct, comm_min):
                 _c = 0.0
                 _pl = (_th - _pr) * _q
             else:
-                # 🔧 Комиссия от оборота: price × qty × lot
                 _c = _calc_comm(_pr, qty=_q, instr_type=_instr, atype=_atype_p)
-                _pl = (_th - _pr) * _q - _c  # комиссия вычитается отдельно
+                _pl = (_th - _pr) * _q - _c
             _exp_disp = p.get("Эксп.", "—")
             try:
                 _exp_disp = datetime.strptime(_exp_disp, "%Y-%m-%d").strftime("%d.%m.%y")
@@ -229,7 +250,6 @@ def render_position_tab(comm_pct, comm_min):
                 if _orig["Кол-во"] != _row["Кол-во"] or _orig["Цена"] != _row["Цена"]:
                     st.session_state.positions[_orig["_idx"]]["Кол-во"] = int(_row["Кол-во"])
                     st.session_state.positions[_orig["_idx"]]["Цена"] = float(_row["Цена"])
-                    st.session_state.positions[_orig["_idx"]]["Направление"] = _side_from_qty(int(_row["Кол-во"]))
                     _apply_changes = True
                 if bool(_row["☑"]):
                     _to_remove.append(_orig["_idx"])
@@ -281,15 +301,8 @@ def render_position_tab(comm_pct, comm_min):
             _q = int(p.get("Кол-во", 0))
             _pr = float(p.get("Цена", 0))
             _th = float(p.get("Теор.цена", 0))
-            _instr = p.get("Тип инструмента", "Опцион")
-            _atype_p = p.get("_atype", _atype_now)
-            _isBA = (_instr == "БА" or p.get("Опцион") == "БА")
-            if _isBA:
-                _pl = (_th - _pr) * _q
-            else:
-                _c = _calc_comm(_pr, qty=_q, instr_type=_instr, atype=_atype_p)
-                _pl = (_th - _pr) * _q - _c
-            _tot_pnl += _pl
+            _c = _calc_comm(_pr, qty=_q)
+            _tot_pnl += (_th - _pr) * _q - _c
             _tot_delta += (p.get("Дельта") or 0) * _q
             _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q
@@ -303,7 +316,7 @@ def render_position_tab(comm_pct, comm_min):
             f"<span>ν: <b>{_tot_vega:+.2f}</b></span><span>Θ: <b>{_tot_theta:+.2f}</b></span></div>",
             unsafe_allow_html=True)
 
-    # ── Профиль позиции (БЕЗ комиссии — как на бирже) ──
+    # ── Профиль позиции ──
     st.markdown("**📈 Профиль позиции**")
     payoff_positions = [p for p in st.session_state.positions if p.get("visible", True)]
     if not payoff_positions:
@@ -322,10 +335,6 @@ def render_position_tab(comm_pct, comm_min):
         F_current = st.session_state.get("_current_market_price")
         all_pos_strikes = sorted({float(p["Страйк"]) for p in payoff_positions if p.get("Страйк") is not None})
         if not all_pos_strikes:
-            _ba_prices = [float(p["Цена"]) for p in payoff_positions if p.get("Опцион") == "БА"]
-            if _ba_prices:
-                all_pos_strikes = _ba_prices
-        if not all_pos_strikes:
             st.caption("Нет данных.")
         else:
             _range_pts = list(all_pos_strikes)
@@ -335,13 +344,8 @@ def render_position_tab(comm_pct, comm_min):
             s_max = max(_range_pts) * 1.15
             S_arr = np.linspace(s_min, s_max, 400)
 
-            # 🔧 payoff БЕЗ комиссии (comm_func=None)
-            pnl_arr = compute_payoff(payoff_positions, S_arr,
-                                     comm_func=None,
-                                     anchor_expiry=_anchor_str)
-            be_points = find_breakevens(payoff_positions, s_min, s_max,
-                                        comm_func=None,
-                                        anchor_expiry=_anchor_str)
+            pnl_arr = compute_payoff(payoff_positions, S_arr, comm_func=None, anchor_expiry=_anchor_str)
+            be_points = find_breakevens(payoff_positions, s_min, s_max, comm_func=None, anchor_expiry=_anchor_str)
             fig_pf = go.Figure()
             fig_pf.add_trace(go.Scatter(x=S_arr, y=np.where(pnl_arr >= 0, pnl_arr, 0),
                                         fill='tozeroy', fillcolor='rgba(14,159,110,0.20)',
