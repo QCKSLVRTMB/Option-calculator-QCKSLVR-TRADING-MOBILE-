@@ -10,8 +10,6 @@ backgroundColor = "#f2f5fa"
 secondaryBackgroundColor = "#e9eef6"
 textColor = "#0b1220"
 font = "sans serif"
-baseFontSize = 14
-baseRadius = 0.6
 
 [server]
 headless = true
