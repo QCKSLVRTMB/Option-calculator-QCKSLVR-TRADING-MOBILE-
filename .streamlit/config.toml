@@ -1,8 +1,3 @@
-# =============================================================
-# config.toml — настройки Streamlit для мобильного приложения
-# (сборка APK через WEBTOAPP / Android WebView)
-# =============================================================
-
 [theme]
 base = "light"
 primaryColor = "#1d4ed8"
@@ -24,8 +19,6 @@ gatherUsageStats = false
 [client]
 toolbarMode = "minimal"
 showSidebarNavigation = false
-showErrorDetails = "none"
-showWarningOnDirectExecution = false
 
 [logger]
 level = "warning"
