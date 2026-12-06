@@ -496,10 +496,18 @@ def load_option_commissions():
             for i, c in enumerate(cols):
                 if v in c: return i
         return None
-    c_name = find_col("название", "тариф", "name"); if c_name is None: c_name = 0
-    c_broker = find_col("брокер", "broker"); if c_broker is None: c_broker = 1
-    c_pct = find_col("комиссия", "%", "pct", "rate", "прем"); if c_pct is None: c_pct = 2
-    c_min = find_col("мин", "min"); if c_min is None: c_min = 3
+    c_name = find_col("название", "тариф", "name")
+    if c_name is None:
+        c_name = 0
+    c_broker = find_col("брокер", "broker")
+    if c_broker is None:
+        c_broker = 1
+    c_pct = find_col("комиссия", "%", "pct", "rate", "прем")
+    if c_pct is None:
+        c_pct = 2
+    c_min = find_col("мин", "min")
+    if c_min is None:
+        c_min = 3
     for _, row in raw.iterrows():
         name = str(row.iloc[c_name]).strip()
         if not name or name.lower() in {"nan", "none", ""}: continue
