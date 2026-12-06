@@ -4826,7 +4826,7 @@ def _render_board_tab():
                 try:
                     _va = abs(float(_v))
                 except (TypeError, ValueError):
-                return ""
+                return ""  # ✅ ПРАВИЛЬНО: отступ внутри except
                 _BUY = "#9c00ff"
                 _SELL = "#fb92f0"
                 if gname == "delta":
