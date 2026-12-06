@@ -14,7 +14,7 @@ from data_loaders import (load_sheet_data, load_option_commissions,
                           resolve_commission, fetch_optionseries, fetch_optionboard,
                           fetch_series_overview, fetch_all_series_for_asset,
                           get_last_close_price, fetch_bars, get_asset_code_and_type)
-from commissions import resolve_commission as resolve_comm, calc_option_commission
+from commissions import resolve_commission as resolve_comm
 from tabs.calc_tab import render_calc_tab
 from tabs.board_tab import render_board_tab
 from tabs.position_tab import render_position_tab
@@ -28,7 +28,7 @@ DEFAULT_COMM_MIN = 20.0
 st.set_page_config(
     page_title="Калькулятор опционов QCKSLVR TRADING",
     layout="centered",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"  # 🔧 САЙДБАР ОТКРЫТ ПО УМОЛЧАНИЮ
 )
 
 st.markdown(APP_CSS, unsafe_allow_html=True)
@@ -55,16 +55,7 @@ if not sheet_tickers:
     st.warning("Таблица оповещений пуста или недоступна.")
     st.stop()
 
-# 🔧 ЧЕКБОКС "Только тикеры из таблицы"
-fcol, ccol = st.columns([1.18, 1], gap="small")
-only_sheet = fcol.checkbox("Только тикеры из таблицы", 
-                           value=bool(st.session_state.get("only_sheet_tickers", False)), 
-                           key="only_sheet_tickers", 
-                           help="Оставить в списке только тикеры, присутствующие в Google Sheets")
-filter_active = only_sheet and bool(sheet_tickers)
-options = sheet_tickers if filter_active else sheet_tickers
-
-ticker = st.selectbox("Тикер БА", options,
+ticker = st.selectbox("Тикер БА", sheet_tickers,
                       key="side_ticker", label_visibility="collapsed")
 dec = 2
 setups = sheet_map.get(ticker.upper(), [])
@@ -91,7 +82,7 @@ summary_all = build_summary(sheet_map, prices)
 hot_count = sum(1 for x in summary_all if x["state"] == "reached")
 cur_price = prices.get(ticker.upper())
 
-# ── ОТЛОЖЕННОЕ ПРИМЕНЕНИЕ СЕТАПА ──
+# ── ОТЛОЖЕННОЕ ПРИМЕНЕНИЕ СЕТАПА (ДО сайдбара!) ──
 _pending = st.session_state.pop("_pending_setup", None)
 if _pending:
     if _pending.get("a") is not None:
@@ -311,7 +302,8 @@ with tab_board:
     render_board_tab(find_alert_levels, fetch_series_overview)
 
 with tab_position:
-    render_position_tab(comm_pct_opt, comm_min_opt)
+    # 🔧 Передаем setups для выбора серии
+    render_position_tab(comm_pct_opt, comm_min_opt, setups)
 
 with tab_alerts:
     render_alerts_tab()
