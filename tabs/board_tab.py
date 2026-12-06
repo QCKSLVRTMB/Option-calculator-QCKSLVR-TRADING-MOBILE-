@@ -1,9 +1,11 @@
 # tabs/board_tab.py — Вкладка «Доска»
+import json
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
+import streamlit.components.v1 as components
 
-from data_loaders import fetch_optionseries, fetch_optionboard, fetch_volatility_graph
+from data_loaders import fetch_optionseries, fetch_optionboard, fetch_volatility_graph, fetch_series_overview
 from utils import format_series_label, resolve_canonical_asset_code
 
 _PLOTLY_STATIC_CONFIG = {
@@ -12,8 +14,6 @@ _PLOTLY_STATIC_CONFIG = {
 }
 
 def push_strikes_to_calculator(strikes_iv: list, central_strike):
-    import json
-    import streamlit.components.v1 as components
     payload = {"type": "setStrikes", "strikes": strikes_iv, "central": central_strike}
     delays_js = "\n".join([f"setTimeout(send, {d});" for d in (300, 1500)])
     js = f"""
@@ -35,7 +35,8 @@ def push_strikes_to_calculator(strikes_iv: list, central_strike):
     components.html(js, height=0)
 
 
-def render_board_tab(find_alert_levels, fetch_series_overview):
+def render_board_tab(find_alert_levels, fetch_series_overview_fn):
+    # 🔧 ЧИТАЕМ ГЛОБАЛЬНЫЙ ТИКЕР
     _board_asset = st.session_state.get("global_ticker", "Si")
     _board_cat = st.session_state.get("global_category", "Фьючерс")
 
@@ -72,7 +73,7 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
 
     st.markdown("##### Все серии")
     try:
-        _df_overview = fetch_series_overview(_board_asset, _board_cat)
+        _df_overview = fetch_series_overview_fn(_board_asset, _board_cat)
     except Exception:
         _df_overview = pd.DataFrame()
     if not _df_overview.empty:
@@ -109,10 +110,6 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
         return
 
     st.markdown(f"##### Доска: **{_board_asset}** · {format_series_label(_active_expiry)}")
-    _board_levels = find_alert_levels(_board_asset, category=_board_cat)
-    _board_buy_level = float(_board_levels["buy"] or 0) if _board_levels["found"] else 0.0
-    _board_sell_level = float(_board_levels["sell"] or 0) if _board_levels["found"] else 0.0
-
     highlight_on = st.toggle("🎨 Подсветка", value=True, key="board_highlight")
     try:
         board = fetch_optionboard(_board_asset, _board_cat, _active_series_code)
@@ -133,9 +130,6 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
         if level is None or level <= 0 or not strikes_list:
             return None
         return min(strikes_list, key=lambda s: abs(float(s) - float(level)))
-
-    buy_strike_match = nearest_strike(_board_buy_level, strikes)
-    sell_strike_match = nearest_strike(_board_sell_level, strikes)
 
     strikes_iv = []
     for _k in strikes:
@@ -188,8 +182,6 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
     def style_row(row):
         _strike = float(row["K"])
         is_central = central is not None and abs(_strike - float(central)) < 0.01
-        is_buy_strike = (buy_strike_match is not None and abs(_strike - float(buy_strike_match)) < 0.01)
-        is_sell_strike = (sell_strike_match is not None and abs(_strike - float(sell_strike_match)) < 0.01)
         styles = []
         for col in row.index:
             style = ""
@@ -197,13 +189,8 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
                 style = "background-color: #dbf3df"
             elif col.startswith("P_"):
                 style = "background-color: #ffcdce"
-            if col == "K":
-                if is_sell_strike:
-                    style = "background-color:#fb92f0;color:white;font-weight:700"
-                elif is_buy_strike:
-                    style = "background-color:#9c00ff;color:white;font-weight:700"
-                elif is_central:
-                    style = "background-color:#e3e7ec;font-weight:700"
+            if col == "K" and is_central:
+                style = "background-color:#e3e7ec;font-weight:700"
             elif col == "IV%" and is_central:
                 style = "background-color:#e3e7ec;font-weight:700"
             if highlight_on:
@@ -245,23 +232,15 @@ def render_board_tab(find_alert_levels, fetch_series_overview):
         "P_ρ": st.column_config.NumberColumn("ρ", width=55, format="%.2f"),
         "P_Tk": st.column_config.TextColumn("Тк", width=60),
     }
-    _board_container = st.container()
-    with _board_container:
-        st.markdown(
-            "<style>"
-            "div[data-testid='stDataFrame'] div[role='gridcell'] { font-size: 10px !important; padding: 1px 2px !important; }"
-            "div[data-testid='stDataFrame'] div[role='columnheader'] { font-size: 10px !important; padding: 1px 2px !important; }"
-            "</style>", unsafe_allow_html=True)
-        st.dataframe(
-            df.style.apply(style_row, axis=1).format({"K": "{:.0f}", "IV%": "{:.1f}"}, precision=2, na_rep="—"),
-            column_config=column_display, use_container_width=True, height=520, hide_index=True)
-
-    _caption_extra = ""
-    if buy_strike_match is not None:
-        _caption_extra += f" · покупка ≈ **{buy_strike_match}**"
-    if sell_strike_match is not None:
-        _caption_extra += f" · продажа ≈ **{sell_strike_match}**"
-    st.caption(f"Центр: **{central if central is not None else '—'}** · {len(df)} страйков{_caption_extra} · 👉 тяните таблицу влево")
+    st.markdown(
+        "<style>"
+        "div[data-testid='stDataFrame'] div[role='gridcell']{font-size:10px!important;padding:1px 2px!important;}"
+        "div[data-testid='stDataFrame'] div[role='columnheader']{font-size:10px!important;padding:1px 2px!important;}"
+        "</style>", unsafe_allow_html=True)
+    st.dataframe(
+        df.style.apply(style_row, axis=1).format({"K": "{:.0f}", "IV%": "{:.1f}"}, precision=2, na_rep="—"),
+        column_config=column_display, use_container_width=True, height=520, hide_index=True)
+    st.caption(f"Центр: **{central if central is not None else '—'}** · {len(df)} страйков · 👉 тяните таблицу влево")
 
     st.markdown("##### Улыбка волатильности")
     try:
