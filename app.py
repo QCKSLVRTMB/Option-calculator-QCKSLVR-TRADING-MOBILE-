@@ -4816,17 +4816,54 @@ def _render_board_tab():
                     return f"{float(v):+.2f}"
                 except (TypeError, ValueError):
                     return "—"
-            def _greek_cls(gname, side, buy_active, sell_active, row_dict):
-                _key_map = {"delta": "Delta", "gamma": "Gamma",
-                            "vega": "Vega", "theta": "Theta"}
-                _col = f"{side}_{_key_map.get(gname, '')}"
-                _v = row_dict.get(_col)
-                if _v is None:
-                    return ""
-                try:
-                    _va = abs(float(_v))
-                except (TypeError, ValueError):
-                return ""  # ✅ ПРАВИЛЬНО: отступ внутри except
+def _greek_cls(gname, side, buy_active, sell_active, row_dict):
+    _key_map = {"delta": "Delta", "gamma": "Gamma",
+                "vega": "Vega", "theta": "Theta"}
+    _col = f"{side}_{_key_map.get(gname, '')}"
+    _v = row_dict.get(_col)
+    if _v is None:
+        return ""
+    try:
+        _va = abs(float(_v))
+    except (TypeError, ValueError):
+        return ""  # ✅ ПРАВИЛЬНО: отступ внутри except
+    _BUY = "#9c00ff"
+    _SELL = "#fb92f0"
+    if gname == "delta":
+        if buy_active and 0.20 <= _va <= 0.45:
+            return _BUY
+        if sell_active and 0.45 <= _va <= 0.70:
+            return _SELL
+        return ""
+    if gname == "gamma":
+        if buy_active and _median_gamma > 0 and _va >= 1.5 * _median_gamma:
+            return _BUY
+        return ""
+    if gname == "vega":
+        if _median_vega <= 0:
+            return ""
+        if buy_active and _va >= 1.2 * _median_vega:
+            return _BUY
+        if sell_active and _va <= 0.8 * _median_vega:
+            return _SELL
+        return ""
+    if gname == "theta":
+        _vv = row_dict.get(f"{side}_Vega")
+        if _vv is None:
+            return ""
+        try:
+            _vva = abs(float(_vv))
+        except (TypeError, ValueError):
+            return ""
+        if _vva < 1e-9:
+            return ""
+        _r = _va / _vva
+        if buy_active and _r <= 0.7:
+            return _BUY
+        if sell_active and _r >= 1.2:
+            return _SELL
+        return ""
+    return ""  
                 _BUY = "#9c00ff"
                 _SELL = "#fb92f0"
                 if gname == "delta":
