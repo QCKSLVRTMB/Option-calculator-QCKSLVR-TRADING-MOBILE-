@@ -2408,13 +2408,27 @@ with tab_chart:
         )
         _tf_int_c, _tf_days_c = TF_PARAMS_MAP[_tf_sel_chart]
 
-        # Кластеры ВСЕГДА считаются на H1
+        # Кластеры ВСЕГДА считаются на H1 и строго внутри A–B из сетапа
         _h1_int, _h1_days = TF_PARAMS_MAP["H1"]
         _df_h1 = fetch_bars(_secid, interval=_h1_int, days=_h1_days,
                              engine=_eng, market=_mkt)
-        _clusters_h1 = calculate_volume_profile(
-            _df_h1, tf_name="H1", threshold_pct=_sens_slider, sensitivity=3.0,
-        )
+
+        # Ограничиваем бары диапазоном A–B: бар попадает, если его high/low
+        # пересекается с [A, B]. Профиль считается только по этим барам.
+        if _df_h1.empty:
+            _clusters_h1 = []
+        else:
+            _df_h1_ab = _df_h1[
+                (_df_h1["high"] >= _range_lo) & (_df_h1["low"] <= _range_hi)
+            ].reset_index(drop=True)
+
+            if _df_h1_ab.empty:
+                _clusters_h1 = []
+            else:
+                _clusters_h1 = calculate_volume_profile(
+                    _df_h1_ab, tf_name="H1",
+                    threshold_pct=_sens_slider, sensitivity=3.0,
+                )
 
         # Свечи — на выбранном ТФ
         _df_display = fetch_bars(_secid, interval=_tf_int_c, days=_tf_days_c,
@@ -2435,8 +2449,9 @@ with tab_chart:
             st.caption(
                 f"Диапазон A–B: **{fmt_px(_range_lo, dec)} – {fmt_px(_range_hi, dec)}** · "
                 f"POC-зон: **{len(_clusters_h1)}** · threshold: **{_sens_slider}%** · "
-                f"кластеры на H1 · оранжевые полосы = уровни максимального объёма · "
+                f"кластеры на H1 внутри A–B · оранжевые полосы = уровни максимального объёма · "
                 f"аномальные объёмы: D=синий, H1=зелёный, M10=красный"
+            )
             )
 
 # ============================ ВКЛАДКА 5: ОПОВЕЩЕНИЯ ============================
