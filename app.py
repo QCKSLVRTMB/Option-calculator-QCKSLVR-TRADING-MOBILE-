@@ -7325,5 +7325,6 @@ def _render_whatif_tab():
         current_price = st.session_state.get("_current_market_price")
     if current_price is None:
         st.warning("Не удалось получить текущую цену БА — задайте вручную.")
-        current_price = st.number_input(
-            "Текущая цена БА (₽)", min_value=0.0
+current_price = st.number_input(
+    "Текущая цена БА (₽)", min_value=0.01, value=100.0,
+    step=1.0, format="%.4f", key="whatif_current_price_manual")
