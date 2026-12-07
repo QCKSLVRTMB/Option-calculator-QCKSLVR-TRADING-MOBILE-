@@ -984,16 +984,15 @@ def build_cluster_chart(df, clusters, price_min, price_max,
         vertical_spacing=0.05, row_heights=[0.75, 0.25],
         specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
 
-    # Вычисляем количество баров для отображения (не менее 10)
     n_bars = max(10, int(len(df) * (zoom_pct / 100.0)))
     df_view = df.iloc[-n_bars:].copy()
     
-    # Цвета объемов считаем по всему df, но отображаем только последние n_bars
     all_colors = get_volume_colors(df, tf_code, sensitivity=3.0)
     vol_colors_view = all_colors[-n_bars:]
 
     fig.add_trace(go.Ohlc(
-        x=df_view["begin"], open=df_view["open"], high=df_view["high"], low=df_view["low"], close=df_view["close"],
+        x=df_view["begin"], open=df_view["open"], high=df_view["high"],
+        low=df_view["low"], close=df_view["close"],
         increasing_line_color="black", decreasing_line_color="black",
         name="Цена", showlegend=False), row=1, col=1, secondary_y=False)
 
@@ -1028,7 +1027,13 @@ def build_cluster_chart(df, clusters, price_min, price_max,
     if pd.notna(_x_min) and pd.notna(_x_max):
         _step = df_view["begin"].diff().dropna().median() if len(df_view) >= 2 else pd.Timedelta(days=1)
         if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
-        _x_ext = _x_max + _step * 15  # Увеличенный отступ справа
+        
+        _span = _x_max - _x_min
+        if _span > pd.Timedelta(0):
+            _padding = min(_step * 15, max(_step * 3, _span * 0.04))
+        else:
+            _padding = _step * 5
+        _x_ext = _x_max + _padding
         
         fig.update_xaxes(type="date", range=[_x_min, _x_ext],
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
@@ -1163,8 +1168,17 @@ def render_exchange_chart(df, positions, buy_level, sell_level, strikes, title, 
             _step = df["begin"].diff().dropna().median()
             if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
         else: _step = pd.Timedelta(days=1)
-        _x_max_extended = _x_max_val + _step * 15
+        
+        # Адаптивный отступ справа (как в кластерах)
+        _span = _x_max_val - _x_min_val
+        if _span > pd.Timedelta(0):
+            _padding = min(_step * 15, max(_step * 3, _span * 0.04))
+        else:
+            _padding = _step * 5
+            
+        _x_max_extended = _x_max_val + _padding
         _x_tickfmt = "%d.%m %H:%M" if interval in (1, 10, 60) else "%d.%m"
+        
         fig.update_xaxes(type='date', range=[_x_min_val, _x_max_extended],
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
                          rangeslider_visible=False, row=1, col=1,
