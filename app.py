@@ -1204,16 +1204,21 @@ section[data-testid="stSidebar"] hr{margin:.55rem 0;border-color:var(--line);}
 .sum-head{display:flex;gap:5px;align-items:center;margin:2px 0 4px;flex-wrap:wrap;}
 .badge{font-family:var(--mono);font-size:.62rem;font-weight:700;border-radius:999px;padding:2px 8px;background:var(--surface2);color:var(--ink2);border:1px solid var(--line);}
 .badge.hot{background:var(--warn-soft);border-color:#E3B96B;color:#7A4B06;}
+
 .sum{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:3px 5px;max-height:300px;overflow-y:auto;scrollbar-width:thin;}
-.sum-row{display:flex;align-items:center;gap:5px;padding:4px;border-bottom:1px dashed var(--line);font-size:.7rem;line-height:1.15;}
+.sum-row{display:flex;flex-direction:column;gap:2px;padding:6px 4px;border-bottom:1px dashed var(--line);font-size:.7rem;line-height:1.15;}
 .sum-row:last-child{border-bottom:none;}
 .sum-row.hot{background:linear-gradient(96deg,var(--warn-soft),rgba(253,241,216,0));border-radius:5px;border-bottom-color:#EBC98A;}
-.sum-row .tk{font-family:var(--mono);font-weight:700;color:var(--ink);}
-.sum-row .cat{font-family:var(--mono);font-size:.6rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;}
-.sum-row .zn{font-size:.72rem;}
-.sum-row .act{font-family:var(--mono);font-size:.62rem;font-weight:700;color:#1E3A8A;}
-.sum-row .bell{font-family:var(--mono);font-size:.6rem;font-weight:700;color:#7A4B06;background:#FBE3B4;border:1px solid #E3B96B;border-radius:4px;padding:0 4px;white-space:nowrap;}
-.sum-row .off{font-family:var(--mono);font-size:.58rem;color:var(--muted);background:var(--surface2);border-radius:4px;padding:0 4px;}
+.sum-r1{display:flex;align-items:center;justify-content:space-between;gap:4px;}
+.sum-r2{display:flex;align-items:center;justify-content:space-between;gap:4px;color:var(--muted);margin-top:2px;}
+.sum-row .tk{font-family:var(--mono);font-weight:700;color:var(--ink);font-size:.78rem;white-space:nowrap;}
+.sum-row .act{font-family:var(--mono);font-weight:700;color:#1E3A8A;white-space:nowrap;font-size:.65rem;}
+.sum-row .zn{font-size:.68rem;}
+.sum-row .cat{font-family:var(--mono);font-size:.6rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sum-row .bell{font-family:var(--mono);font-size:.62rem;font-weight:700;color:#7A4B06;background:#FBE3B4;border:1px solid #E3B96B;border-radius:4px;padding:0 4px;white-space:nowrap;}
+.sum-row .off{font-family:var(--mono);font-size:.58rem;color:var(--muted);background:var(--surface2);border-radius:4px;padding:0 4px;white-space:nowrap;}
+.sum-r1 .move-tag { margin-left: 0; }
+
 .sum-empty{font-size:.68rem;color:var(--muted);padding:6px 4px;font-family:var(--mono);}
 .meta-note{font-family:var(--mono);font-size:.6rem;color:var(--warm);margin-top:4px;}
 .move-tag{display:inline-block;font-family:var(--mono);font-size:.58rem;font-weight:700;padding:1px 5px;border-radius:3px;margin-left:3px;white-space:nowrap;}
@@ -1308,12 +1313,19 @@ def html_sum_row(x):
         mark = '<span class="off">снят</span>'
     hot = " hot" if x["state"] == "reached" else ""
     hint = f'{x["ticker"]} · {x["dir"]} · A {fmt_px(x["a"], 2)} / B {fmt_px(x["b"], 2)}'
+
     return (
         f'<div class="sum-row{hot}" title="{hint}">'
-        f'<span class="tk">{em} {x["ticker"]}</span>'
-        f'<span class="cat">{x["category"]}</span>{mv}'
-        f'<span class="zn">{zn}</span>'
-        f'<span class="act">{act}</span>{mark}</div>'
+        f'  <div class="sum-r1">'
+        f'    <span class="tk">{em} {x["ticker"]}</span>'
+        f'    {mv}'
+        f'    <div>{mark}</div>'
+        f'  </div>'
+        f'  <div class="sum-r2">'
+        f'    <div><span class="zn">{zn}</span> <span class="act">{act}</span></div>'
+        f'    <span class="cat">{x["category"]}</span>'
+        f'  </div>'
+        f'</div>'
     )
 
 def html_levels_block(setups, decimals):
