@@ -27,6 +27,8 @@ ASSET_TYPE_MAP = {
     "Фьючерс": "futures", "Акция": "share", "Валюта": "currency",
     "Товар": "commodity", "Индекс": "index",
 }
+CAT_OPTIONS = ["Акция", "Фьючерс", "Валюта", "Товар", "Индекс"]
+
 _SHARE_TO_FUTURE_ALIAS = {
     "GAZP": "GAZR", "SBER": "SBRF", "SBERP": "SBPR",
     "MTSS": "MTSI", "SNGS": "SNGR", "SNGSP": "SNGP", "TRNFP": "TRNF",
@@ -526,28 +528,27 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry=None,
         try: anchor_date = datetime.strptime(anchor_expiry, "%Y-%m-%d").date()
         except Exception: anchor_date = max(all_expiries) if all_expiries else date.today()
     else: anchor_date = max(all_expiries) if all_expiries else date.today()
-    
+
     for p in positions:
         if not p.get("visible", True): continue
         qty = int(p.get("Кол-во", 0)); entry = float(p.get("Цена", 0))
         _instr = p.get("Тип инструмента", "Опцион")
         com = comm_func(entry, _instr) if comm_func else 0.0
-        
+
         if p.get("Опцион") == "БА" or _instr == "БА":
             pnl += (S - entry) * qty; continue
-            
+
         K = float(p["Страйк"]) if p.get("Страйк") is not None else 0
         if K == 0: continue
-        
+
         leg_expiry = None
         leg_expiry_str = p.get("Эксп.", "—")
         if leg_expiry_str and leg_expiry_str != "—":
             try: leg_expiry = datetime.strptime(leg_expiry_str, "%Y-%m-%d").date()
             except Exception: leg_expiry = None
-            
+
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            # ВАЖНО: при экспирации комиссия брокера не взимается!
             pnl += (intrinsic - entry) * qty
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
@@ -602,7 +603,7 @@ def load_sheet_data():
     if raw.shape[1] > 4:
         tariff_name = str(raw.iloc[0, 4]).strip()
         if tariff_name.lower() in {"nan", "none", ""}: tariff_name = ""
-    
+
     hdr = None
     for i in range(min(30, len(raw))):
         if _norm(raw.iloc[i, 0]) in {"тикер", "ticker", "secid"}:
@@ -659,7 +660,7 @@ def load_option_commissions():
         meta["error"] = f"{type(e).__name__}: {e}"; return book, meta
     if raw.empty or raw.shape[1] < 3:
         meta["error"] = "лист пуст"; return book, meta
-        
+
     cols = [str(c).strip().lower() for c in raw.columns]
     def find_col(*variants):
         for v in variants:
@@ -669,51 +670,47 @@ def load_option_commissions():
 
     c_name = find_col("название", "тариф", "name") or 0
     c_broker = find_col("брокер", "broker") or 1
-    c_fixed = find_col("фикс", "fixed", "руб/конт") 
+    c_fixed = find_col("фикс", "fixed", "руб/конт")
     c_pct = find_col("комиссия", "%", "pct", "rate", "прем") or 2
     c_min = find_col("мин", "min") or 3
-    
+
     for _, row in raw.iterrows():
         name = str(row.iloc[c_name]).strip()
         if not name or name.lower() in {"nan", "none", ""}: continue
-        
+
         broker = str(row.iloc[c_broker]).strip() if c_broker < raw.shape[1] else ""
-        
+
         fixed = 0.0
         if c_fixed is not None and c_fixed < raw.shape[1]:
             fixed = parse_number(row.iloc[c_fixed]) or 0.0
-            
+
         pct = parse_number(row.iloc[c_pct]) if c_pct < raw.shape[1] else None
         if pct is None: continue
-        
+
         mn = parse_number(row.iloc[c_min]) if c_min < raw.shape[1] else None
         if mn is None: mn = 0.01
-        
+
         book[name] = {"broker": broker, "fixed": fixed, "pct": pct, "min": mn}
     meta["ok"] = True; return book, meta
 
 def resolve_commission(tariff_name, book, default_pct=3.0, default_min=0.01):
-    if not tariff_name: 
+    if not tariff_name:
         return 0.5, default_pct, default_min, "Не найден", False
-    
+
     tariff_lower = tariff_name.lower()
-    
-    # 1. Точное совпадение
+
     if tariff_name in book:
         rec = book[tariff_name]
         return rec["fixed"], rec["pct"], rec["min"], tariff_name, True
-        
-    # 2. Без учета регистра
+
     for name, rec in book.items():
         if name.lower() == tariff_lower:
             return rec["fixed"], rec["pct"], rec["min"], name, True
-            
-    # 3. Частичное совпадение (например, "Инвестор" в "Т-Инвестиции (Инвестор)")
+
     for name, rec in book.items():
         if name.lower() in tariff_lower or tariff_lower in name.lower():
             return rec["fixed"], rec["pct"], rec["min"], name, True
-            
-    # 4. Фолбэк
+
     return 0.5, default_pct, default_min, tariff_name, False
 
 # ============================ ОПЦИОННЫЕ СЕРИИ ============================
@@ -986,7 +983,7 @@ def build_cluster_chart(df, clusters, price_min, price_max,
 
     n_bars = max(10, int(len(df) * (zoom_pct / 100.0)))
     df_view = df.iloc[-n_bars:].copy()
-    
+
     all_colors = get_volume_colors(df, tf_code, sensitivity=3.0)
     vol_colors_view = all_colors[-n_bars:]
 
@@ -1027,14 +1024,14 @@ def build_cluster_chart(df, clusters, price_min, price_max,
     if pd.notna(_x_min) and pd.notna(_x_max):
         _step = df_view["begin"].diff().dropna().median() if len(df_view) >= 2 else pd.Timedelta(days=1)
         if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
-        
+
         _span = _x_max - _x_min
         if _span > pd.Timedelta(0):
             _padding = min(_step * 15, max(_step * 3, _span * 0.04))
         else:
             _padding = _step * 5
         _x_ext = _x_max + _padding
-        
+
         fig.update_xaxes(type="date", range=[_x_min, _x_ext],
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
                          rangeslider_visible=False, row=1, col=1,
@@ -1168,17 +1165,16 @@ def render_exchange_chart(df, positions, buy_level, sell_level, strikes, title, 
             _step = df["begin"].diff().dropna().median()
             if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
         else: _step = pd.Timedelta(days=1)
-        
-        # Адаптивный отступ справа (как в кластерах)
+
         _span = _x_max_val - _x_min_val
         if _span > pd.Timedelta(0):
             _padding = min(_step * 15, max(_step * 3, _span * 0.04))
         else:
             _padding = _step * 5
-            
+
         _x_max_extended = _x_max_val + _padding
         _x_tickfmt = "%d.%m %H:%M" if interval in (1, 10, 60) else "%d.%m"
-        
+
         fig.update_xaxes(type='date', range=[_x_min_val, _x_max_extended],
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
                          rangeslider_visible=False, row=1, col=1,
@@ -1244,31 +1240,11 @@ APP_CSS = """
 }
 html,body,[class*="css"]{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;}
 .stApp{background:radial-gradient(1100px 420px at 12% -8%,#E6EDFB 0%,rgba(230,237,251,0) 62%),radial-gradient(760px 380px at 104% 4%,#E4F5EE 0%,rgba(228,245,238,0) 58%),var(--paper);}
-
-/* Основной контейнер: даем отступ сверху, чтобы не налезать на кнопку */
 .block-container{padding-top:3.5rem!important;padding-bottom:1.1rem;max-width:760px;}
-
-/* Скрываем только меню и футер, не трогая хедер целиком */
 #MainMenu,footer{visibility:hidden;}
-
-/* Делаем шапку прозрачной, но она остается на месте (кнопка сайдбара видна) */
-header[data-testid="stHeader"] {
-    background: transparent !important;
-    z-index: 999999 !important;
-}
-
-/* Скрываем только кнопку Deploy, чтобы не загромождать экран */
-[data-testid="stAppDeployButton"] {
-    display: none !important;
-}
-
-/* Убедимся, что кнопка разворачивания сайдбара всегда видима */
-[data-testid="stSidebarCollapsedControl"] {
-    display: flex !important;
-    visibility: visible !important;
-    z-index: 9999999 !important;
-}
-
+header[data-testid="stHeader"] {background: transparent !important;z-index: 999999 !important;}
+[data-testid="stAppDeployButton"] {display: none !important;}
+[data-testid="stSidebarCollapsedControl"] {display: flex !important;visibility: visible !important;z-index: 9999999 !important;}
 a[href="#main-content"],.skip-link{display:none!important;}
 .app-title{display:flex;align-items:center;justify-content:space-between;gap:10px;background:linear-gradient(104deg,var(--ink) 0%,var(--ink2) 46%,#22357A 100%);color:#fff;border-radius:10px;padding:8px 12px;margin-bottom:9px;box-shadow:0 6px 18px -10px rgba(11,18,32,.75);}
 .app-title h1{font-size:.95rem;font-weight:700;margin:0;letter-spacing:.2px;}
@@ -1344,7 +1320,6 @@ section[data-testid="stSidebar"] hr{margin:.55rem 0;border-color:var(--line);}
 .sum-head{display:flex;gap:5px;align-items:center;margin:2px 0 4px;flex-wrap:wrap;}
 .badge{font-family:var(--mono);font-size:.62rem;font-weight:700;border-radius:999px;padding:2px 8px;background:var(--surface2);color:var(--ink2);border:1px solid var(--line);}
 .badge.hot{background:var(--warn-soft);border-color:#E3B96B;color:#7A4B06;}
-
 .sum{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:3px 5px;max-height:300px;overflow-y:auto;scrollbar-width:thin;}
 .sum-row{display:flex;flex-direction:column;gap:2px;padding:6px 4px;border-bottom:1px dashed var(--line);font-size:.7rem;line-height:1.15;}
 .sum-row:last-child{border-bottom:none;}
@@ -1358,7 +1333,6 @@ section[data-testid="stSidebar"] hr{margin:.55rem 0;border-color:var(--line);}
 .sum-row .bell{font-family:var(--mono);font-size:.62rem;font-weight:700;color:#7A4B06;background:#FBE3B4;border:1px solid #E3B96B;border-radius:4px;padding:0 4px;white-space:nowrap;}
 .sum-row .off{font-family:var(--mono);font-size:.58rem;color:var(--muted);background:var(--surface2);border-radius:4px;padding:0 4px;white-space:nowrap;}
 .sum-r1 .move-tag { margin-left: 0; }
-
 .sum-empty{font-size:.68rem;color:var(--muted);padding:6px 4px;font-family:var(--mono);}
 .meta-note{font-family:var(--mono);font-size:.6rem;color:var(--warm);margin-top:4px;}
 .move-tag{display:inline-block;font-family:var(--mono);font-size:.58rem;font-weight:700;padding:1px 5px;border-radius:3px;margin-left:3px;white-space:nowrap;}
@@ -1471,7 +1445,7 @@ def html_sum_row(x):
 def html_levels_block(setups, decimals):
     if not setups:
         return '<div class="ref"><div class="ref-row">Тикера нет в таблице</div></div>'
-    
+
     rows = []
     for s in setups:
         cls = "🟩" if s.get("dir") == "LONG" else "🟥"
@@ -1482,7 +1456,7 @@ def html_levels_block(setups, decimals):
         dir_val = s.get("dir") or "—"
         mv = move_tag_html(s.get("move"))
         cmt = f'<span style="font-size:0.6rem; color:var(--muted);">💬 {s["comment"]}</span>' if s.get("comment") else ""
-        
+
         rows.append(f'''
         <div style="display:grid; grid-template-columns: 2.5rem 1fr 1fr 1fr 1fr; gap:4px; font-family:var(--mono); font-size:0.65rem; align-items:center; border-bottom:1px dashed var(--line); padding:4px 0; text-align:center;">
             <div style="text-align:left;">{cls} {dir_val}</div>
@@ -1540,7 +1514,32 @@ if not sheet_tickers:
     st.warning("Список тикеров пуст или недоступен.")
     st.stop()
 
-ticker = st.selectbox("Тикер БА", sheet_tickers, key="side_ticker", label_visibility="collapsed")
+# ── ВЫБОР ТИКЕРА + КАТЕГОРИИ БА ──
+_prev_ticker_for_cat = st.session_state.get("_cat_last_ticker")
+
+col_ticker, col_cat = st.columns([2, 1], gap="small")
+with col_ticker:
+    ticker = st.selectbox("Тикер БА", sheet_tickers, key="side_ticker", label_visibility="collapsed")
+
+# Дефолтная категория из Google Sheets
+_setups_for_cat = _active_map.get(ticker.upper(), [])
+_sheet_default_cat = _setups_for_cat[0].get("category", "Акция") if _setups_for_cat else "Акция"
+if _sheet_default_cat not in CAT_OPTIONS:
+    _sheet_default_cat = "Акция"
+
+# Сброс категории при смене тикера
+if _prev_ticker_for_cat != ticker.upper():
+    st.session_state["side_ticker_cat"] = _sheet_default_cat
+    st.session_state["_cat_last_ticker"] = ticker.upper()
+elif "side_ticker_cat" not in st.session_state:
+    st.session_state["side_ticker_cat"] = _sheet_default_cat
+
+with col_cat:
+    selected_category = st.selectbox(
+        "Категория БА", CAT_OPTIONS,
+        key="side_ticker_cat", label_visibility="collapsed",
+    )
+
 dec = 2
 setups = _active_map.get(ticker.upper(), [])
 
@@ -1560,17 +1559,19 @@ def _load_prices(tmap):
 
 prices = _load_prices(_active_map)
 cur_price = prices.get(ticker.upper())
-if cur_price is None:
-    cat = "Фьючерс"
-    if setups:
-        cat = setups[0].get("category", "Фьючерс")
+
+# Перезагрузка cur_price по выбранной категории (если отличается от sheet или пусто)
+_sheet_cat_current = setups[0].get("category") if setups else None
+if _sheet_cat_current != selected_category or cur_price is None:
     try:
-        secid = resolve_underlying_secid(ticker.upper(), cat)
-        if secid:
-            eng, mkt = _get_engine_market(cat)
-            p = get_last_close_price(secid, eng, mkt)
-            if p: cur_price = p
-    except Exception: pass
+        _secid_ov = resolve_underlying_secid(ticker.upper(), selected_category)
+        if _secid_ov:
+            _eng_ov, _mkt_ov = _get_engine_market(selected_category)
+            _p_ov = get_last_close_price(_secid_ov, _eng_ov, _mkt_ov)
+            if _p_ov is not None:
+                cur_price = _p_ov
+    except Exception:
+        pass
 
 summary_all = build_summary(_active_map, prices)
 hot_count = sum(1 for x in summary_all if x["state"] == "reached")
@@ -1640,8 +1641,7 @@ with st.sidebar:
 
 # ── ЛЕСТНИЦА ЗОН + АЛЕРТЫ ──
 if cur_price:
-    cat_display = setups[0].get("category", "—") if setups else "—"
-    st.markdown(html_strip(fmt_px(cur_price, dec), ticker.upper(), cat_display), unsafe_allow_html=True)
+    st.markdown(html_strip(fmt_px(cur_price, dec), ticker.upper(), selected_category), unsafe_allow_html=True)
 
 manual_ab = point_a is not None and point_b is not None and point_a != point_b
 active_setup = None
@@ -1707,7 +1707,7 @@ tab_calc, tab_board, tab_position, tab_chart, tab_alerts = st.tabs([
 with tab_calc:
     st.markdown("### Калькулятор опционов")
     _asset_canon = ticker.upper()
-    _asset_type_ui = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
+    _asset_type_ui = selected_category
     for _k, _v in (("calc_series_list", []), ("calc_selected_series", ""),
                    ("calc_selected_expiry", ""), ("calc_autoloaded_for", (None, None))):
         if _k not in st.session_state: st.session_state[_k] = _v
@@ -1719,7 +1719,7 @@ with tab_calc:
                 st.session_state.calc_series_list = _series_loaded or []
                 st.session_state.calc_autoloaded_for = (_asset_canon, _asset_type_ui)
                 if not _series_loaded:
-                    st.warning(f"Нет серий для **{_asset_canon}**.")
+                    st.warning(f"Нет серий для **{_asset_canon}** ({_asset_type_ui}).")
             except Exception as e:
                 st.error(f"Ошибка загрузки серий: {e}")
                 st.session_state.calc_series_list = []
@@ -1739,7 +1739,7 @@ with tab_calc:
         st.markdown(
             f"<div style='background:#E3E9FE;border-radius:8px;padding:8px 12px;"
             f"font-size:.85rem;color:#1E3A8A;margin-bottom:8px;font-family:var(--mono);'>"
-            f"<b>{_asset_canon}</b> · {_dir_txt}<br>"
+            f"<b>{_asset_canon}</b> · {_dir_txt} · {selected_category}<br>"
             f"<b>A:</b> {_a_str} · <b>B:</b> {_b_str}<br>"
             f"<b>Ур. покупок:</b> {_buy_str} · <b>Ур. продаж:</b> {_sell_str}</div>",
             unsafe_allow_html=True)
@@ -1762,7 +1762,7 @@ with tab_calc:
                    "sell": active_setup.get("sell_level") if active_setup else None},
         "alert_targets": None, "market_price": cur_price,
     }
-    
+
     if _board_calc is not None:
         try:
             _calls_inj = _board_calc.get("call") or []
@@ -1789,26 +1789,17 @@ with tab_calc:
 
     if _asset_type_ui == "Акция" and st.session_state.calc_selected_expiry:
         try:
-            _rf_inj = get_risk_free_rate_for_expiry(
-                st.session_state.calc_selected_expiry
-            )
+            _rf_inj = get_risk_free_rate_for_expiry(st.session_state.calc_selected_expiry)
             _inject["rf_buy"] = _rf_inj
             _inject["rf_sell"] = _rf_inj
-        except Exception:
-            pass
+        except Exception: pass
         try:
             _q_inj, _sp_inj, _rd_inj = get_dividend_yield_for_ticker(
                 _asset_canon, st.session_state.calc_selected_expiry
             )
             _inject["div_buy"] = _q_inj
             _inject["div_sell"] = _q_inj
-        except Exception:
-            pass
-    else:
-        _inject["rf_buy"] = 0.0
-        _inject["rf_sell"] = 0.0
-        _inject["div_buy"] = 0.0
-        _inject["div_sell"] = 0.0
+        except Exception: pass
 
     _calc_html_path = Path("index.html")
     if not _calc_html_path.exists():
@@ -1839,11 +1830,11 @@ with tab_board:
                    ("board_expiry", ""), ("board_autoloaded_for", (None, None))):
         if _k not in st.session_state: st.session_state[_k] = _v
     _board_asset = ticker.upper()
-    _board_cat = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
+    _board_cat = selected_category
     _board_loaded_for = st.session_state.get("board_autoloaded_for", (None, None))
     _need_reload = _board_asset and (_board_asset, _board_cat) != _board_loaded_for
     if _need_reload and _board_asset:
-        with st.spinner(f"Загрузка серий {_board_asset}…"):
+        with st.spinner(f"Загрузка серий {_board_asset} ({_board_cat})…"):
             try:
                 _new_series = fetch_optionseries(_board_asset, _board_cat)
                 st.session_state.board_series_list = _new_series or []
@@ -1853,7 +1844,7 @@ with tab_board:
                     st.session_state.board_series_code = _s_first["code"]
                     st.session_state.board_expiry = _s_first["expiry"]
                 if not _new_series:
-                    st.warning(f"Нет серий для **{_board_asset}**.")
+                    st.warning(f"Нет серий для **{_board_asset}** ({_board_cat}).")
             except Exception as e:
                 st.error(f"Ошибка загрузки серий: {e}")
                 st.session_state.board_series_list = []
@@ -1892,7 +1883,7 @@ with tab_board:
         if not _active_series_code:
             st.info("Выберите серию.")
         else:
-            st.markdown(f"##### Доска: **{_board_asset}** · {format_series_label(_active_expiry)}")
+            st.markdown(f"##### Доска: **{_board_asset}** ({_board_cat}) · {format_series_label(_active_expiry)}")
             highlight_on = st.toggle("Раскрасить Bid/Offer (выгодные цены) и греки",
                                      value=True, key="board_highlight")
             try: board = fetch_optionboard(_board_asset, _board_cat, _active_series_code)
@@ -2355,7 +2346,7 @@ with tab_position:
     st.markdown("### Управление позицией")
     if "positions" not in st.session_state: st.session_state.positions = []
     _asset_now = ticker.upper()
-    _atype_now = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
+    _atype_now = selected_category
     _series_now = st.session_state.get("board_series_code", "")
     _expiry_now = st.session_state.get("board_expiry", "")
 
@@ -2562,7 +2553,7 @@ with tab_position:
         _m3.metric("Σ Δ", f"{_tot_delta:+.2f}")
         _m4.metric("Σ ν", f"{_tot_vega:+.2f}")
 
-        # ── Payoff график с зонами прибыли/убытка ──
+        # Payoff график
         st.markdown("**Payoff (на экспирацию)**")
         _visible_positions = [p for p in st.session_state.positions if p.get("visible", True)]
         if _visible_positions:
@@ -2580,7 +2571,6 @@ with tab_position:
             _breakevens = find_breakevens(_visible_positions, _lo, _hi, comm_func=COMM_FUNC)
             _fig_pay = go.Figure()
 
-            # Зоны прибыли/убытка заливкой под линией
             _pos_pnl = np.where(_payoff >= 0, _payoff, 0)
             _neg_pnl = np.where(_payoff <= 0, _payoff, 0)
 
@@ -2611,14 +2601,13 @@ with tab_position:
                                    plot_bgcolor="white", paper_bgcolor="white",
                                    hovermode="x unified", showlegend=False,
                                    xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True))
-            st.plotly_chart(_fig_pay, use_container_width=True, key=f"payoff_chart_{_asset_now}",
+            st.plotly_chart(_fig_pay, use_container_width=True, key=f"payoff_chart_{_asset_now}_{_atype_now}",
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False,
                                     "responsive": True})
         else:
             st.caption("Нет видимых позиций.")
 
-        # ── OHLC-график с P&L-зонами ──
         st.markdown("**График цены с зонами P&L**")
         try:
             _secid_chart = resolve_underlying_secid(_asset_now, _atype_now)
@@ -2643,8 +2632,8 @@ with tab_position:
                 _df_pos_chart, _visible_positions,
                 _buy_lvl_chart, _sell_lvl_chart,
                 _strikes_chart,
-                title=f"{_asset_now} · {TF_LABELS_MAP[_tf_sel_pos]}",
-                key=f"pos_chart_{_asset_now}_{_tf_sel_pos}",
+                title=f"{_asset_now} ({_atype_now}) · {TF_LABELS_MAP[_tf_sel_pos]}",
+                key=f"pos_chart_{_asset_now}_{_atype_now}_{_tf_sel_pos}",
                 current_price=cur_price,
                 comm_func=COMM_FUNC,
                 interval=_tf_int_p,
@@ -2657,7 +2646,7 @@ with tab_position:
 with tab_chart:
     st.markdown("### Кластерный анализ")
     _asset_chart = ticker.upper()
-    _atype_chart = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
+    _atype_chart = selected_category
     try:
         _secid = resolve_underlying_secid(_asset_chart, _atype_chart)
         _eng, _mkt = _get_engine_market(_atype_chart)
@@ -2677,7 +2666,7 @@ with tab_chart:
             key="cluster_sens_slider",
             help="Правее — только крупнейшие POC-зоны · Левее — больше уровней",
         )
-        
+
         _zoom_slider = st.slider(
             "Масштаб графика (видимые бары)", min_value=10, max_value=100, value=100, step=5,
             key="cluster_zoom_slider",
@@ -2721,11 +2710,12 @@ with tab_chart:
                 tf_code=_tf_sel_chart,
                 zoom_pct=_zoom_slider,
             )
-            st.plotly_chart(_fig_cl, use_container_width=True, key=f"cluster_chart_{_asset_chart}_{_tf_sel_chart}_{_zoom_slider}",
+            st.plotly_chart(_fig_cl, use_container_width=True,
+                            key=f"cluster_chart_{_asset_chart}_{_atype_chart}_{_tf_sel_chart}_{_zoom_slider}",
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False,
                                     "responsive": True})
-            
+
             if _clusters_h1:
                 _min_c = min(c['low'] for c in _clusters_h1)
                 _max_c = max(c['high'] for c in _clusters_h1)
@@ -2738,9 +2728,9 @@ with tab_chart:
                 )
             else:
                 st.caption("Кластеры не найдены (попробуйте снизить порог объёма).")
-            
+
             st.caption(
-                f"Диапазон A–B: **{fmt_px(_range_lo, dec)} – {fmt_px(_range_hi, dec)}** · "
+                f"Тикер: **{_asset_chart}** ({_atype_chart}) · Диапазон A–B: **{fmt_px(_range_lo, dec)} – {fmt_px(_range_hi, dec)}** · "
                 f"POC-зон: **{len(_clusters_h1)}** · threshold: **{_sens_slider}%** · "
                 f"кластеры на H1 внутри A–B · оранжевые полосы = уровни максимального объёма · "
                 f"аномальные объёмы: D=синий, H1=зелёный, M10=красный"
@@ -2792,7 +2782,7 @@ with tab_alerts:
                 _state_icon = {"reached": f"{BELL}", "armed": "⏳", "expired": "⌛", "none": "—"}.get(x["state"], "—")
                 _state_txt = {"reached": "отработано", "armed": "ожидает", "expired": "снят", "none": "—"}.get(x["state"], "—")
                 _state_color = {"reached": "#C2740A", "armed": "#1D4ED8", "expired": "#5A6577", "none": "#5A6577"}.get(x["state"], "#5A6577")
-                
+
                 with st.container(border=True):
                     st.markdown(
                         f"<div style='display:flex; justify-content:space-between; align-items:center;'>"
