@@ -75,8 +75,9 @@ MOEX_INSTRUMENTS = {
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
 
+# Согласно тарифу Тинькофф Инвестор (мин. 0.01 руб)
 DEFAULT_COMM_PCT = 3.0
-DEFAULT_COMM_MIN = 20.0
+DEFAULT_COMM_MIN = 0.01
 LOT_SIZES = {"Акция": 1, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1}
 
 # Единый набор ТФ для вкладок "Позиция" и "График"
@@ -89,7 +90,6 @@ TF_CODES = [t["code"] for t in TF_DISPLAY_OPTIONS]
 TF_LABELS_MAP = {t["code"]: t["label"] for t in TF_DISPLAY_OPTIONS}
 TF_PARAMS_MAP = {t["code"]: (t["interval"], t["days"]) for t in TF_DISPLAY_OPTIONS}
 
-# Маппинг наших кодов ТФ → коды для аномальной раскраски (calc.py)
 _TF_TO_ANOMALY = {"D": "D1", "H1": "H1", "M10": "M10"}
 
 # ============================ УТИЛИТЫ ============================
@@ -452,7 +452,9 @@ def calc_commission(premium, pct=DEFAULT_COMM_PCT, min_comm=DEFAULT_COMM_MIN, qt
     if premium is None or premium <= 0: return 0.0
     lot = LOT_SIZES.get(atype, 1)
     turnover = abs(premium) * abs(qty) * lot
-    return max((pct / 100.0) * turnover, min_comm)
+    # Округление до 2 знаков, минимум 0.01 руб (согласно тарифу Тинькофф)
+    comm = max((pct / 100.0) * turnover, min_comm)
+    return round(comm, 2)
 
 def _make_comm_func(pct, min_comm):
     def _cf(premium, instr_type="Опцион"):
@@ -551,7 +553,8 @@ def load_option_commissions():
         pct = parse_number(row.iloc[c_pct]) if c_pct < raw.shape[1] else None
         mn = parse_number(row.iloc[c_min]) if c_min < raw.shape[1] else None
         if pct is None: continue
-        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 20.0}
+        # По умолчанию используем 0.01, если не задано
+        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 0.01}
     meta["ok"] = True; return book, meta
 
 def resolve_commission(tariff_name, book, default_pct, default_min):
@@ -1070,9 +1073,18 @@ APP_CSS = """
 }
 html,body,[class*="css"]{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;}
 .stApp{background:radial-gradient(1100px 420px at 12% -8%,#E6EDFB 0%,rgba(230,237,251,0) 62%),radial-gradient(760px 380px at 104% 4%,#E4F5EE 0%,rgba(228,245,238,0) 58%),var(--paper);}
-.block-container{padding-top:1.4rem;padding-bottom:1.1rem;max-width:760px;}
+.block-container{padding-top:3.5rem;padding-bottom:1.1rem;max-width:760px;}
 #MainMenu,footer{visibility:hidden;}
-header[data-testid="stHeader"]{display:none;}
+
+/* Исправление для кнопки сайдбара: скрываем фон шапки, но оставляем саму кнопку */
+header[data-testid="stHeader"] {
+    background: transparent !important;
+    z-index: 999999 !important;
+}
+div[data-testid="stToolbar"] {
+    display: none !important;
+}
+
 a[href="#main-content"],.skip-link{display:none!important;}
 .app-title{display:flex;align-items:center;justify-content:space-between;gap:10px;background:linear-gradient(104deg,var(--ink) 0%,var(--ink2) 46%,#22357A 100%);color:#fff;border-radius:10px;padding:8px 12px;margin-bottom:9px;box-shadow:0 6px 18px -10px rgba(11,18,32,.75);}
 .app-title h1{font-size:.95rem;font-weight:700;margin:0;letter-spacing:.2px;}
@@ -1165,7 +1177,7 @@ section[data-testid="stSidebar"] hr{margin:.55rem 0;border-color:var(--line);}
 .move-trend{background:var(--long-soft);color:var(--long-deep);border:1px solid #A9DFCB;}
 .move-wave{background:var(--info-soft);color:#1E3A8A;border:1px solid #B9C6F7;}
 @media (max-width:640px){
-.block-container{padding-top:1.2rem!important;padding-bottom:.6rem!important;}
+.block-container{padding-top:3.5rem!important;padding-bottom:.6rem!important;}
 .app-title{flex-direction:column;align-items:stretch;gap:4px;padding:6px 10px;}
 .app-title h1{font-size:.78rem;}
 .app-title .sub{font-size:.55rem;}
@@ -1276,13 +1288,13 @@ def html_levels_block(setups, decimals):
         cmt = f'<span style="font-size:0.6rem; color:var(--muted);">💬 {s["comment"]}</span>' if s.get("comment") else ""
         
         rows.append(f'''
-        <div style="display:grid; grid-template-columns: 2.5rem 3rem 3rem 3rem 3rem; gap:2px; font-family:var(--mono); font-size:0.65rem; align-items:center; border-bottom:1px dashed var(--line); padding:2px 0;">
-            <div>{cls} {dir_val}</div>
+        <div style="display:grid; grid-template-columns: 2.5rem 1fr 1fr 1fr 1fr; gap:4px; font-family:var(--mono); font-size:0.65rem; align-items:center; border-bottom:1px dashed var(--line); padding:4px 0; text-align:center;">
+            <div style="text-align:left;">{cls} {dir_val}</div>
             <div>{a_t}</div>
             <div>{b_t}</div>
             <div style="color:#9c00ff;">{bl}</div>
             <div style="color:#d81b60;">{sl}</div>
-            <div style="grid-column: 1 / -1; font-size:0.6rem;">{mv} {cmt}</div>
+            <div style="grid-column: 1 / -1; font-size:0.6rem; text-align:left;">{mv} {cmt}</div>
         </div>
         ''')
     return '<div class="ref">' + "".join(rows) + '</div>'
