@@ -1865,4 +1865,27 @@ with tab_position:
             _tot_pnl += _pl
             _tot_delta += (p.get("Дельта") or 0) * _q; _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q; _tot_theta += (p.get("Тета") or 0) * _q
-        _pnl_color = "#00a651" if _tot_
+        # Определяем цвет P&L
+if _tot_pnl > 0:
+    _pnl_color = "#00a651"
+elif _tot_pnl < 0:
+    _pnl_color = "#d32f2f"
+else:
+    _pnl_color = "#333"
+
+# Форматируем значения для отображения
+_pnl_str = f"{_tot_pnl:+,.2f}"
+_delta_str = f"{_tot_delta:+.2f}"
+_gamma_str = f"{_tot_gamma:+.3f}"
+_vega_str = f"{_tot_vega:+.2f}"
+_theta_str = f"{_tot_theta:+.2f}"
+
+st.markdown(
+    "<div style='background:#f9fbfd;border-radius:8px;padding:6px 8px;font-size:.78rem;"
+    "display:flex;gap:8px;flex-wrap:wrap;justify-content:space-around;'>"
+    f"<span>P&L: <b style='color:{_pnl_color};'>{_pnl_str}₽</b></span>"
+    f"<span>Delta: <b>{_delta_str}</b></span>"
+    f"<span>Gamma: <b>{_gamma_str}</b></span>"
+    f"<span>Vega: <b>{_vega_str}</b></span>"
+    f"<span>Theta: <b>{_theta_str}</b></span></div>",
+    unsafe_allow_html=True)
