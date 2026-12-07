@@ -418,13 +418,12 @@ def compute_cluster_profile(df, price_min, price_max, sensitivity, n_levels=100)
     """Вычисляет профиль кластеров по методу наложения прямоугольников."""
     if df is None or df.empty:
         return np.array([]), np.array([]), np.array([])
-    
+
     mask = (df["high"] >= price_min) & (df["low"] <= price_max)
     df_in = df[mask].copy().reset_index(drop=True)
     if df_in.empty:
         return np.array([]), np.array([]), np.array([])
-    
-    # Фильтрация по объёму: бар значимый, если volume > двух предыдущих
+
     significant_mask = [False] * len(df_in)
     for i in range(2, len(df_in)):
         vol = float(df_in.iloc[i]["volume"])
@@ -432,55 +431,48 @@ def compute_cluster_profile(df, price_min, price_max, sensitivity, n_levels=100)
         vol_prev2 = float(df_in.iloc[i-2]["volume"])
         if vol > vol_prev1 and vol > vol_prev2:
             significant_mask[i] = True
-    
-    # Бары 10:00 (открытие сессии) — всегда включаем
+
     for i in range(len(df_in)):
         ts = df_in.iloc[i]["begin"]
         if hasattr(ts, 'hour') and ts.hour == 10 and ts.minute == 0:
             significant_mask[i] = True
-    
-    # Если нет значимых баров — берём все
+
     if sum(significant_mask) == 0:
         significant_mask = [True] * len(df_in)
-    
+
     df_sig = df_in[significant_mask]
-    
-    # Дискретизация ценового диапазона
+
     price_levels = np.linspace(price_min, price_max, n_levels)
     buy_profile = np.zeros(n_levels)
     sell_profile = np.zeros(n_levels)
-    
+
     for _, row in df_sig.iterrows():
         open_p = float(row["open"])
         close_p = float(row["close"])
         high_p = float(row["high"])
         low_p = float(row["low"])
-        
+
         if open_p < close_p:
-            # Бычий бар: диапазон [low, close] — фиолетовый
             bar_low = low_p
             bar_high = close_p
             profile = buy_profile
         elif open_p > close_p:
-            # Медвежий бар: диапазон [close, high] — розовый
             bar_low = close_p
             bar_high = high_p
             profile = sell_profile
         else:
-            continue  # дойжи игнорируем
-        
+            continue
+
         mask_level = (price_levels >= bar_low) & (price_levels <= bar_high)
         profile[mask_level] += 1
-    
-    # Применяем порог чувствительности
+
     max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
     threshold = max_overlaps * (1 - sensitivity / 100.0)
-    
+
     buy_profile[buy_profile < threshold] = 0
     sell_profile[sell_profile < threshold] = 0
-    
-    return buy_profile, sell_profile, price_levels
 
+    return buy_profile, sell_profile, price_levels
 
 def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
                         price_min, price_max, current_price, tf_name, sensitivity):
@@ -490,7 +482,6 @@ def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
         vertical_spacing=0.05, row_heights=[0.75, 0.25],
         specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
 
-    # Свечи
     fig.add_trace(go.Ohlc(
         x=df["begin"], open=df["open"], high=df["high"],
         low=df["low"], close=df["close"],
@@ -498,21 +489,18 @@ def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
         name="Цена", showlegend=False
     ), row=1, col=1, secondary_y=False)
 
-    # Объём
     fig.add_trace(go.Bar(
         x=df["begin"], y=df["volume"], marker_color="black",
         name="Объём", showlegend=False
     ), row=2, col=1)
 
-    # Кластеры — горизонтальные полосы
     max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
     price_step = (price_max - price_min) / max(len(price_levels) - 1, 1)
-    
+
     for i, price in enumerate(price_levels):
         b = buy_profile[i]
         s = sell_profile[i]
-        
-        # Фиолетовые полосы (покупки)
+
         if b > 0:
             alpha = 0.15 + 0.60 * (b / max_overlaps)
             fig.add_shape(
@@ -523,8 +511,7 @@ def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
                 line=dict(width=0),
                 layer="below", row=1, col=1
             )
-        
-        # Розовые полосы (продажи)
+
         if s > 0:
             alpha = 0.15 + 0.60 * (s / max_overlaps)
             fig.add_shape(
@@ -536,7 +523,6 @@ def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
                 layer="below", row=1, col=1
             )
 
-    # Линии A и B
     fig.add_hline(y=price_min, line=dict(color="#0E9F6E", width=2, dash="dash"),
                   row=1, col=1,
                   annotation_text=f"A {price_min:.2f}",
@@ -548,7 +534,6 @@ def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
                   annotation_position="top right",
                   annotation_font_color="#E02424")
 
-    # Текущая цена
     if current_price and current_price > 0:
         fig.add_hline(y=current_price,
                       line=dict(color="#1D4ED8", width=2, dash="dot"),
@@ -820,7 +805,7 @@ def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     df = df.dropna(subset=["begin", "open", "high", "low", "close"])
     df = df[df["begin"] >= pd.Timestamp("2000-01-01")]
     df = df[(df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)]
-    df = df[df["begin"].dt.dayofweek < 5]  # Удаление выходных
+    df = df[df["begin"].dt.dayofweek < 5]
     return df.sort_values("begin").reset_index(drop=True)
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -1682,7 +1667,8 @@ with tab_position:
             _days_to = (_exp_d - date.today()).days
             _days_color = "#d32f2f" if _days_to < 14 else ("#e6a500" if _days_to < 30 else "#00a651")
             st.caption(f"Выбрана серия: **{_selected_series_label}** (код: {_series_now}) · "
-                       f"до экспирации: <b style='color:{_days_color};'>{_days_to} дн.</b>")
+                       f"до экспирации: <b style='color:{_days_color};'>{_days_to} дн.</b>",
+                       unsafe_allow_html=True)
         except Exception:
             st.caption(f"Выбрана серия: **{_selected_series_label}** (код: {_series_now})")
 
@@ -1866,26 +1852,25 @@ with tab_position:
             _tot_delta += (p.get("Дельта") or 0) * _q; _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q; _tot_theta += (p.get("Тета") or 0) * _q
         # Определяем цвет P&L
-if _tot_pnl > 0:
-    _pnl_color = "#00a651"
-elif _tot_pnl < 0:
-    _pnl_color = "#d32f2f"
-else:
-    _pnl_color = "#333"
+        if _tot_pnl > 0:
+            _pnl_color = "#00a651"
+        elif _tot_pnl < 0:
+            _pnl_color = "#d32f2f"
+        else:
+            _pnl_color = "#333"
 
-# Форматируем значения для отображения
-_pnl_str = f"{_tot_pnl:+,.2f}"
-_delta_str = f"{_tot_delta:+.2f}"
-_gamma_str = f"{_tot_gamma:+.3f}"
-_vega_str = f"{_tot_vega:+.2f}"
-_theta_str = f"{_tot_theta:+.2f}"
+        _pnl_str = f"{_tot_pnl:+,.2f}"
+        _delta_str = f"{_tot_delta:+.2f}"
+        _gamma_str = f"{_tot_gamma:+.3f}"
+        _vega_str = f"{_tot_vega:+.2f}"
+        _theta_str = f"{_tot_theta:+.2f}"
 
-st.markdown(
-    "<div style='background:#f9fbfd;border-radius:8px;padding:6px 8px;font-size:.78rem;"
-    "display:flex;gap:8px;flex-wrap:wrap;justify-content:space-around;'>"
-    f"<span>P&L: <b style='color:{_pnl_color};'>{_pnl_str}₽</b></span>"
-    f"<span>Delta: <b>{_delta_str}</b></span>"
-    f"<span>Gamma: <b>{_gamma_str}</b></span>"
-    f"<span>Vega: <b>{_vega_str}</b></span>"
-    f"<span>Theta: <b>{_theta_str}</b></span></div>",
-    unsafe_allow_html=True)
+        st.markdown(
+            "<div style='background:#f9fbfd;border-radius:8px;padding:6px 8px;font-size:.78rem;"
+            "display:flex;gap:8px;flex-wrap:wrap;justify-content:space-around;'>"
+            f"<span>P&L: <b style='color:{_pnl_color};'>{_pnl_str}₽</b></span>"
+            f"<span>Delta: <b>{_delta_str}</b></span>"
+            f"<span>Gamma: <b>{_gamma_str}</b></span>"
+            f"<span>Vega: <b>{_vega_str}</b></span>"
+            f"<span>Theta: <b>{_theta_str}</b></span></div>",
+            unsafe_allow_html=True)
