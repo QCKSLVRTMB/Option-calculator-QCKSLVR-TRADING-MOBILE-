@@ -75,12 +75,11 @@ MOEX_INSTRUMENTS = {
     "Товары": {"BR": ("Товар", "Brent"), "GOLD": ("Товар", "Золото")},
 }
 
-# Согласно тарифу Тинькофф Инвестор (мин. 0.01 руб)
+DEFAULT_COMM_FIXED = 0.5
 DEFAULT_COMM_PCT = 3.0
 DEFAULT_COMM_MIN = 0.01
-LOT_SIZES = {"Акция": 1, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1}
+LOT_SIZES = {"Акция": 1, "Фьючерс": 1, "Валюта": 1, "Товар": 1, "Индекс": 1, "Опцион": 1}
 
-# Единый набор ТФ для вкладок "Позиция" и "График"
 TF_DISPLAY_OPTIONS = [
     {"code": "D",   "interval": 24, "days": 365, "label": "Дневной"},
     {"code": "H1",  "interval": 60, "days": 90,  "label": "1 час"},
@@ -409,23 +408,29 @@ def compute_payoff(positions, S_values, comm_func=None, anchor_expiry=None,
         try: anchor_date = datetime.strptime(anchor_expiry, "%Y-%m-%d").date()
         except Exception: anchor_date = max(all_expiries) if all_expiries else date.today()
     else: anchor_date = max(all_expiries) if all_expiries else date.today()
+    
     for p in positions:
         if not p.get("visible", True): continue
         qty = int(p.get("Кол-во", 0)); entry = float(p.get("Цена", 0))
         _instr = p.get("Тип инструмента", "Опцион")
         com = comm_func(entry, _instr) if comm_func else 0.0
+        
         if p.get("Опцион") == "БА" or _instr == "БА":
             pnl += (S - entry) * qty; continue
+            
         K = float(p["Страйк"]) if p.get("Страйк") is not None else 0
         if K == 0: continue
+        
         leg_expiry = None
         leg_expiry_str = p.get("Эксп.", "—")
         if leg_expiry_str and leg_expiry_str != "—":
             try: leg_expiry = datetime.strptime(leg_expiry_str, "%Y-%m-%d").date()
             except Exception: leg_expiry = None
+            
         if leg_expiry is None or leg_expiry <= anchor_date:
             intrinsic = np.maximum(0, S - K) if p["Опцион"] == "Call" else np.maximum(0, K - S)
-            pnl += (intrinsic - entry - com) * qty
+            # ВАЖНО: при экспирации комиссия брокера не взимается!
+            pnl += (intrinsic - entry) * qty
         else:
             T_remaining = _months_between(anchor_date, leg_expiry)
             opt_type = "call" if p["Опцион"] == "Call" else "put"
@@ -448,18 +453,17 @@ def find_breakevens(positions, price_min, price_max, n=500, comm_func=None, anch
     return be
 
 # ============================ КОМИССИИ ============================
-def calc_commission(premium, pct=DEFAULT_COMM_PCT, min_comm=DEFAULT_COMM_MIN, qty=1, atype="Акция"):
+def calc_commission(premium, fixed=DEFAULT_COMM_FIXED, pct=DEFAULT_COMM_PCT, min_comm=DEFAULT_COMM_MIN, qty=1, atype="Опцион"):
     if premium is None or premium <= 0: return 0.0
-    lot = LOT_SIZES.get(atype, 1)
-    turnover = abs(premium) * abs(qty) * lot
-    # Округление до 2 знаков, минимум 0.01 руб (согласно тарифу Тинькофф)
-    comm = max((pct / 100.0) * turnover, min_comm)
+    turnover = abs(premium) * abs(qty)
+    fee_fixed = fixed * abs(qty)
+    fee_pct = (pct / 100.0) * turnover
+    comm = max(fee_fixed, fee_pct, min_comm)
     return round(comm, 2)
 
-def _make_comm_func(pct, min_comm):
+def _make_comm_func(fixed, pct, min_comm):
     def _cf(premium, instr_type="Опцион"):
-        atype = instr_type if instr_type in LOT_SIZES else "Акция"
-        return calc_commission(premium, pct=pct, min_comm=min_comm, qty=1, atype=atype)
+        return calc_commission(premium, fixed=fixed, pct=pct, min_comm=min_comm, qty=1, atype=instr_type)
     return _cf
 
 # ============================ GOOGLE SHEETS ============================
@@ -480,6 +484,7 @@ def load_sheet_data():
     if raw.shape[1] > 4:
         tariff_name = str(raw.iloc[0, 4]).strip()
         if tariff_name.lower() in {"nan", "none", ""}: tariff_name = ""
+    
     hdr = None
     for i in range(min(30, len(raw))):
         if _norm(raw.iloc[i, 0]) in {"тикер", "ticker", "secid"}:
@@ -536,35 +541,62 @@ def load_option_commissions():
         meta["error"] = f"{type(e).__name__}: {e}"; return book, meta
     if raw.empty or raw.shape[1] < 3:
         meta["error"] = "лист пуст"; return book, meta
+        
     cols = [str(c).strip().lower() for c in raw.columns]
     def find_col(*variants):
         for v in variants:
             for i, c in enumerate(cols):
                 if v in c: return i
         return None
+
     c_name = find_col("название", "тариф", "name") or 0
     c_broker = find_col("брокер", "broker") or 1
+    c_fixed = find_col("фикс", "fixed", "руб/конт") 
     c_pct = find_col("комиссия", "%", "pct", "rate", "прем") or 2
     c_min = find_col("мин", "min") or 3
+    
     for _, row in raw.iterrows():
         name = str(row.iloc[c_name]).strip()
         if not name or name.lower() in {"nan", "none", ""}: continue
+        
         broker = str(row.iloc[c_broker]).strip() if c_broker < raw.shape[1] else ""
+        
+        fixed = 0.0
+        if c_fixed is not None and c_fixed < raw.shape[1]:
+            fixed = parse_number(row.iloc[c_fixed]) or 0.0
+            
         pct = parse_number(row.iloc[c_pct]) if c_pct < raw.shape[1] else None
-        mn = parse_number(row.iloc[c_min]) if c_min < raw.shape[1] else None
         if pct is None: continue
-        # По умолчанию используем 0.01, если не задано
-        book[name] = {"broker": broker, "pct": pct, "min": mn if mn is not None else 0.01}
+        
+        mn = parse_number(row.iloc[c_min]) if c_min < raw.shape[1] else None
+        if mn is None: mn = 0.01
+        
+        book[name] = {"broker": broker, "fixed": fixed, "pct": pct, "min": mn}
     meta["ok"] = True; return book, meta
 
-def resolve_commission(tariff_name, book, default_pct, default_min):
-    if not tariff_name: return default_pct, default_min, "", False
+def resolve_commission(tariff_name, book, default_pct=3.0, default_min=0.01):
+    if not tariff_name: 
+        return 0.5, default_pct, default_min, "Не найден", False
+    
+    tariff_lower = tariff_name.lower()
+    
+    # 1. Точное совпадение
     if tariff_name in book:
-        rec = book[tariff_name]; return rec["pct"], rec["min"], tariff_name, True
-    key = tariff_name.lower()
+        rec = book[tariff_name]
+        return rec["fixed"], rec["pct"], rec["min"], tariff_name, True
+        
+    # 2. Без учета регистра
     for name, rec in book.items():
-        if name.lower() == key: return rec["pct"], rec["min"], name, True
-    return default_pct, default_min, tariff_name, False
+        if name.lower() == tariff_lower:
+            return rec["fixed"], rec["pct"], rec["min"], name, True
+            
+    # 3. Частичное совпадение (например, "Инвестор" в "Т-Инвестиции (Инвестор)")
+    for name, rec in book.items():
+        if name.lower() in tariff_lower or tariff_lower in name.lower():
+            return rec["fixed"], rec["pct"], rec["min"], name, True
+            
+    # 4. Фолбэк
+    return 0.5, default_pct, default_min, tariff_name, False
 
 # ============================ ОПЦИОННЫЕ СЕРИИ ============================
 def get_asset_code_and_type(asset_input, asset_type_ui):
@@ -755,7 +787,6 @@ def classify_iv_vs_rvi(iv, rvi):
 
 # ============================ ЦВЕТА ОБЪЁМОВ / VOLUME PROFILE ============================
 def _anomaly_color(tf_name: str) -> str | None:
-    """Аномалия по ТФ: D1 → blue, H1 → green, M10 → red."""
     return {"D1": "blue", "H1": "green", "M10": "red"}.get(tf_name)
 
 def get_volume_colors(df, tf_name="H1", sensitivity=3.0):
@@ -1075,8 +1106,6 @@ html,body,[class*="css"]{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI"
 .stApp{background:radial-gradient(1100px 420px at 12% -8%,#E6EDFB 0%,rgba(230,237,251,0) 62%),radial-gradient(760px 380px at 104% 4%,#E4F5EE 0%,rgba(228,245,238,0) 58%),var(--paper);}
 .block-container{padding-top:3.5rem;padding-bottom:1.1rem;max-width:760px;}
 #MainMenu,footer{visibility:hidden;}
-
-/* Исправление для кнопки сайдбара: скрываем фон шапки, но оставляем саму кнопку */
 header[data-testid="stHeader"] {
     background: transparent !important;
     z-index: 999999 !important;
@@ -1084,7 +1113,6 @@ header[data-testid="stHeader"] {
 div[data-testid="stToolbar"] {
     display: none !important;
 }
-
 a[href="#main-content"],.skip-link{display:none!important;}
 .app-title{display:flex;align-items:center;justify-content:space-between;gap:10px;background:linear-gradient(104deg,var(--ink) 0%,var(--ink2) 46%,#22357A 100%);color:#fff;border-radius:10px;padding:8px 12px;margin-bottom:9px;box-shadow:0 6px 18px -10px rgba(11,18,32,.75);}
 .app-title h1{font-size:.95rem;font-weight:700;margin:0;letter-spacing:.2px;}
@@ -1315,10 +1343,11 @@ for _stale_key in ["cluster_tf_select", "cluster_tf_select_v2", "pos_tf_select"]
 
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
 option_comm_book, option_comm_meta = load_option_commissions()
-comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
-    tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN)
+comm_fixed_opt, comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
+    tariff_name_raw, option_comm_book, DEFAULT_COMM_PCT, DEFAULT_COMM_MIN
+)
 
-COMM_FUNC = _make_comm_func(comm_pct_opt, comm_min_opt)
+COMM_FUNC = _make_comm_func(comm_fixed_opt, comm_pct_opt, comm_min_opt)
 
 level_cells = sum(1 for ss in sheet_map.values() for s in ss
                   if s.get("buy_level") is not None or s.get("sell_level") is not None)
@@ -1393,9 +1422,11 @@ with st.sidebar:
     st.divider()
     st.header("Торговый тариф")
     if tariff_found_opt:
-        st.markdown(f'<div class="ref"><div class="ref-row"><b>{resolved_tariff_opt}</b></div>'
-                    f'<div class="ref-row">комиссия: {fmt_n(comm_pct_opt, 3)}% · мин. {fmt_n(comm_min_opt, 2)} ₽</div></div>',
-                    unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="ref"><div class="ref-row"><b>{resolved_tariff_opt}</b></div>'
+            f'<div class="ref-row">фикс: {fmt_n(comm_fixed_opt, 2)} ₽ · процент: {fmt_n(comm_pct_opt, 2)}% · мин: {fmt_n(comm_min_opt, 2)} ₽</div></div>',
+            unsafe_allow_html=True
+        )
     st.divider()
     st.header("Сводка по активам")
     badge_class = "badge hot" if hot_count else "badge"
@@ -2136,8 +2167,8 @@ with tab_position:
     _expiry_now = st.session_state.get("board_expiry", "")
 
     def _calc_comm(price, qty=1, instr_type="Опцион", atype=None):
-        if atype is None: atype = instr_type if instr_type in LOT_SIZES else "Акция"
-        return calc_commission(price, pct=comm_pct_opt, min_comm=comm_min_opt, qty=qty, atype=atype)
+        if atype is None: atype = instr_type
+        return calc_commission(price, fixed=comm_fixed_opt, pct=comm_pct_opt, min_comm=comm_min_opt, qty=qty, atype=atype)
 
     def _get_board_price(_strike, _opt_type, _side, _c_map, _p_map):
         if _strike is None: return 0.0
