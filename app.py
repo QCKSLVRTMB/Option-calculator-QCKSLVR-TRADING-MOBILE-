@@ -249,6 +249,22 @@ def iss_get_json(url, params=None, timeout=20):
     try: return r.json()
     except Exception: return None
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_all_moex_tickers():
+    url = "https://iss.moex.com/iss/engines/futures/markets/forts/securities.json"
+    data = iss_get_json(url, params={"iss.meta": "off", "iss.only": "securities"}, timeout=20)
+    if data is None: return []
+    try:
+        cols = data["securities"]["columns"]
+        rows = data["securities"]["data"]
+        df = pd.DataFrame(rows, columns=cols)
+        if "ASSETCODE" in df.columns:
+            tickers = df["ASSETCODE"].dropna().astype(str).unique().tolist()
+            return sorted([t.upper() for t in tickers if t])
+    except Exception:
+        pass
+    return []
+
 # ============================ РЕЗОЛВЕР КОДОВ ============================
 _OPTION_CALC_ASSETS = None
 _OPTION_CALC_ASSETS_TS = 0.0
@@ -734,7 +750,7 @@ def classify_iv_vs_rvi(iv, rvi):
     if ratio > 0.5: return {"zone": "low",       "zone_color": "#00a651"}
     return {"zone": "very_low",  "zone_color": "#1e88e5"}
 
-# ============================ ЦВЕТА ОБЪЁМОВ / VOLUME PROFILE (1:1 с core/calc.py) ============================
+# ============================ ЦВЕТА ОБЪЁМОВ / VOLUME PROFILE ============================
 def _anomaly_color(tf_name: str) -> str | None:
     """Аномалия по ТФ: D1 → blue, H1 → green, M10 → red."""
     return {"D1": "blue", "H1": "green", "M10": "red"}.get(tf_name)
@@ -1217,12 +1233,12 @@ def html_desk(ladder, src_label, zone_card, lvl_line):
 
 def html_hit_banner(direction, price, level, move, comment, decimals):
     mv = move_tag_html(move)
-    cmt = f' · 💬 <i>{comment}</i>' if comment else ""
+    cmt = f' · <i>{comment}</i>' if comment else ""
     if direction == "LONG":
         txt = f"LONG: цена {fmt_px(price, decimals)} ≤ уровень покупок {fmt_px(level, decimals)}{mv}{cmt} — сигнал (покупка Call / продажа Put)"
     else:
         txt = f"SHORT: цена {fmt_px(price, decimals)} ≥ уровень продаж {fmt_px(level, decimals)}{mv}{cmt} — сигнал (покупка Put / продажа Call)"
-    return f'<div class="hit-banner"><span class="b">{BELL}</span><span>{txt}</span></div>'
+    return f'<div class="hit-banner"><span>{txt}</span></div>'
 
 def html_sum_row(x):
     zn = ZONE_EMOJI.get(x["zone"], "▫️")
@@ -1247,6 +1263,7 @@ def html_sum_row(x):
 def html_levels_block(setups, decimals):
     if not setups:
         return '<div class="ref"><div class="ref-row">Тикера нет в таблице</div></div>'
+    
     rows = []
     for s in setups:
         cls = "🟩" if s.get("dir") == "LONG" else "🟥"
@@ -1254,13 +1271,20 @@ def html_levels_block(setups, decimals):
         b_t = fmt_px(s.get("b"), decimals)
         bl = fmt_px(s.get("buy_level"), decimals) if s.get("buy_level") is not None else "—"
         sl = fmt_px(s.get("sell_level"), decimals) if s.get("sell_level") is not None else "—"
-        mv = move_tag_html(s.get("move"))
-        cmt = f' · 💬 <i>{s["comment"]}</i>' if s.get("comment") else ""
         dir_val = s.get("dir") or "—"
-        rows.append(
-            f'<div class="ref-row"><b>{cls} {dir_val}</b> '
-            f'A {a_t} · B {b_t} · ур.п {bl} · ур.с {sl}{mv}{cmt}</div>'
-        )
+        mv = move_tag_html(s.get("move"))
+        cmt = f'<span style="font-size:0.6rem; color:var(--muted);">💬 {s["comment"]}</span>' if s.get("comment") else ""
+        
+        rows.append(f'''
+        <div style="display:grid; grid-template-columns: 2.5rem 3rem 3rem 3rem 3rem; gap:2px; font-family:var(--mono); font-size:0.65rem; align-items:center; border-bottom:1px dashed var(--line); padding:2px 0;">
+            <div>{cls} {dir_val}</div>
+            <div>{a_t}</div>
+            <div>{b_t}</div>
+            <div style="color:#9c00ff;">{bl}</div>
+            <div style="color:#d81b60;">{sl}</div>
+            <div style="grid-column: 1 / -1; font-size:0.6rem;">{mv} {cmt}</div>
+        </div>
+        ''')
     return '<div class="ref">' + "".join(rows) + '</div>'
 
 # ============================ СТРАНИЦА ============================
@@ -1288,20 +1312,34 @@ level_cells = sum(1 for ss in sheet_map.values() for s in ss
                   if s.get("buy_level") is not None or s.get("sell_level") is not None)
 st.markdown(html_app_title(level_cells), unsafe_allow_html=True)
 
-sheet_tickers = sorted(sheet_map.keys())
+# ── ВЫБОР ТИКЕРОВ ──
+show_only_sheet_tickers = st.checkbox("Тикеры из таблицы", value=True, key="show_only_sheet")
+
+if show_only_sheet_tickers:
+    _active_map = {}
+    for t, setups in sheet_map.items():
+        valid_setups = [s for s in setups if s.get("move") in ("Волна", "Тенденция")]
+        if valid_setups:
+            _active_map[t] = valid_setups
+    sheet_tickers = sorted(_active_map.keys())
+else:
+    _active_map = sheet_map
+    _iss_tickers = fetch_all_moex_tickers()
+    sheet_tickers = sorted(set(_iss_tickers) | set(_active_map.keys()))
+
 if not sheet_tickers:
-    st.warning("Таблица оповещений пуста или недоступна.")
+    st.warning("Список тикеров пуст или недоступен.")
     st.stop()
 
 ticker = st.selectbox("Тикер БА", sheet_tickers, key="side_ticker", label_visibility="collapsed")
 dec = 2
-setups = sheet_map.get(ticker.upper(), [])
+setups = _active_map.get(ticker.upper(), [])
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_prices(tmap):
     prices = {}
     for t, ss in tmap.items():
-        cat = ss[0].get("category", "Акция") if ss else "Акция"
+        cat = ss[0].get("category", "Акция") if ss else "Фьючерс"
         try:
             secid = resolve_underlying_secid(t.upper(), cat)
             if secid:
@@ -1311,10 +1349,22 @@ def _load_prices(tmap):
         except Exception: pass
     return prices
 
-prices = _load_prices(sheet_map)
-summary_all = build_summary(sheet_map, prices)
-hot_count = sum(1 for x in summary_all if x["state"] == "reached")
+prices = _load_prices(_active_map)
 cur_price = prices.get(ticker.upper())
+if cur_price is None:
+    cat = "Фьючерс"
+    if setups:
+        cat = setups[0].get("category", "Фьючерс")
+    try:
+        secid = resolve_underlying_secid(ticker.upper(), cat)
+        if secid:
+            eng, mkt = _get_engine_market(cat)
+            p = get_last_close_price(secid, eng, mkt)
+            if p: cur_price = p
+    except Exception: pass
+
+summary_all = build_summary(_active_map, prices)
+hot_count = sum(1 for x in summary_all if x["state"] == "reached")
 
 _pending = st.session_state.pop("_pending_setup", None)
 if _pending:
@@ -1458,7 +1508,7 @@ with tab_calc:
                 st.session_state.calc_series_list = _series_loaded or []
                 st.session_state.calc_autoloaded_for = (_asset_canon, _asset_type_ui)
                 if not _series_loaded:
-                    st.warning(f"⚠ Нет серий для **{_asset_canon}**.")
+                    st.warning(f"Нет серий для **{_asset_canon}**.")
             except Exception as e:
                 st.error(f"Ошибка загрузки серий: {e}")
                 st.session_state.calc_series_list = []
@@ -1475,11 +1525,10 @@ with tab_calc:
         _buy_str = fmt_px(active_setup.get("buy_level"), dec)
         _sell_str = fmt_px(active_setup.get("sell_level"), dec)
         _dir_txt = normalize_direction(active_setup.get("dir"))
-        _dir_emoji = "🟩" if _dir_txt == "LONG" else "🟥"
         st.markdown(
             f"<div style='background:#E3E9FE;border-radius:8px;padding:8px 12px;"
             f"font-size:.85rem;color:#1E3A8A;margin-bottom:8px;font-family:var(--mono);'>"
-            f"<b>{_dir_emoji} {_asset_canon}</b> · {_dir_txt}<br>"
+            f"<b>{_asset_canon}</b> · {_dir_txt}<br>"
             f"<b>A:</b> {_a_str} · <b>B:</b> {_b_str}<br>"
             f"<b>Ур. покупок:</b> {_buy_str} · <b>Ур. продаж:</b> {_sell_str}</div>",
             unsafe_allow_html=True)
@@ -1535,7 +1584,7 @@ with tab_calc:
             calc_html = calc_html.replace('"BEAR"', '"SHORT"').replace("'BEAR'", "'SHORT'")
             placeholder_pattern = r"/\*\s*__INJECT_PLACEHOLDER__\s*\*/\s*\{\s*\}"
             if not re.search(placeholder_pattern, calc_html):
-                st.warning("⚠ В index.html не найден плейсхолдер.")
+                st.warning("В index.html не найден плейсхолдер.")
             else:
                 _inject_json = json.dumps(_inject, ensure_ascii=False, default=str, sort_keys=True)
                 _inject_hash = hashlib.md5(_inject_json.encode()).hexdigest()
@@ -1547,7 +1596,7 @@ with tab_calc:
         except Exception as e:
             st.error(f"Не удалось прочитать index.html: {e}")
 
-# ============================ ВКЛАДКА 2: ДОСКА (1:1 с board.py) ============================
+# ============================ ВКЛАДКА 2: ДОСКА ============================
 with tab_board:
     st.markdown("### Доска опционов")
     for _k, _v in (("board_series_list", []), ("board_series_code", ""),
@@ -1568,7 +1617,7 @@ with tab_board:
                     st.session_state.board_series_code = _s_first["code"]
                     st.session_state.board_expiry = _s_first["expiry"]
                 if not _new_series:
-                    st.warning(f"⚠ Нет серий для **{_board_asset}**.")
+                    st.warning(f"Нет серий для **{_board_asset}**.")
             except Exception as e:
                 st.error(f"Ошибка загрузки серий: {e}")
                 st.session_state.board_series_list = []
@@ -1608,7 +1657,7 @@ with tab_board:
             st.info("Выберите серию.")
         else:
             st.markdown(f"##### Доска: **{_board_asset}** · {format_series_label(_active_expiry)}")
-            highlight_on = st.toggle("🎨 Раскрасить Bid/Offer (выгодные цены) и греки",
+            highlight_on = st.toggle("Раскрасить Bid/Offer (выгодные цены) и греки",
                                      value=True, key="board_highlight")
             try: board = fetch_optionboard(_board_asset, _board_cat, _active_series_code)
             except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
@@ -1620,7 +1669,6 @@ with tab_board:
                 c_map = {c["strike"]: c for c in calls}
                 p_map = {p["strike"]: p for p in puts}
 
-                # Медианы Γ и ν
                 _all_gammas, _all_vegas = [], []
                 for _k in strikes:
                     for _src in (c_map.get(_k, {}), p_map.get(_k, {})):
@@ -1632,7 +1680,6 @@ with tab_board:
                 _median_gamma = float(np.median(_all_gammas)) if _all_gammas else 0.0
                 _median_vega  = float(np.median(_all_vegas))  if _all_vegas  else 0.0
 
-                # Уровни из таблицы
                 _b_lvl = active_setup.get("buy_level") if active_setup else (setups[0].get("buy_level") if setups else None)
                 _s_lvl = active_setup.get("sell_level") if active_setup else (setups[0].get("sell_level") if setups else None)
 
@@ -1644,7 +1691,6 @@ with tab_board:
                 buy_strike_match  = nearest_strike(_b_lvl, strikes)
                 sell_strike_match = nearest_strike(_s_lvl, strikes)
 
-                # RVI
                 _rvi_board_data = fetch_rvi_current()
                 _rvi_board_val  = _rvi_board_data.get("value") if _rvi_board_data else None
                 if _rvi_board_val is not None:
@@ -1657,7 +1703,6 @@ with tab_board:
                         unsafe_allow_html=True,
                     )
 
-                # ── DataFrame ──
                 rows = []
                 for k in strikes:
                     c = c_map.get(k, {}); p = p_map.get(k, {})
@@ -2094,7 +2139,7 @@ with tab_position:
         except Exception: return 0.0
 
     with st.container(border=True):
-        st.markdown("**➕ Добавить позицию**")
+        st.markdown("**Добавить позицию**")
         if not (_asset_now and _atype_now):
             st.warning("Сначала выберите актив и серию на вкладке «Доска».")
         else:
@@ -2153,7 +2198,7 @@ with tab_position:
                                                       step=0.01, format="%.4f", key="form_price")
                     with _f4c2:
                         st.text_input("Тикер", value=ref_opt.get("secid", "—"), disabled=True, key="form_ticker_disp")
-                    use_auto_price = True
+                    use_auto_price = False
                     if chosen_strike is not None and _auto_price > 0:
                         _sign = "+" if side == "Buy" else "-"
                         _letter = "C" if opt_type == "Call" else "P"
@@ -2165,8 +2210,8 @@ with tab_position:
                             f"Цена из доски: <b>{_label} ₽</b> ({'покупка' if side=='Buy' else 'продажа'}) · "
                             f"серия <b>{_selected_expiry}</b></div>",
                             unsafe_allow_html=True)
-                        use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
-                    submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
+                        use_auto_price = st.checkbox("Авто-цена", value=False, key="form_use_auto_price")
+                    submitted = st.form_submit_button("Добавить", type="primary", use_container_width=True)
                     if submitted:
                         if chosen_strike is None:
                             st.error("Укажите страйк.")
@@ -2194,11 +2239,11 @@ with tab_position:
                                     "_series_code": _selected_series_code,
                                     "_asset": _asset_now, "_atype": _atype_now,
                                 })
-                                st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} "
+                                st.success(f"{side_ui} {opt_type} {chosen_strike} × {qty_input} "
                                            f"по {final_pos_price:.4f}₽{_src_label} · серия {_selected_expiry}")
                                 st.rerun()
 
-    st.markdown("**📋 Текущие позиции**")
+    st.markdown("**Текущие позиции**")
     if not st.session_state.positions:
         st.caption("Портфель пуст.")
     else:
@@ -2251,13 +2296,13 @@ with tab_position:
 
         _bc1, _bc2, _bc3 = st.columns([1, 1, 2])
         with _bc1:
-            if st.button("🗑 Удалить выбранное", use_container_width=True, key="btn_del_pos"):
+            if st.button("Удалить выбранное", use_container_width=True, key="btn_del_pos"):
                 _to_del = [i for i, row in _edited.iterrows() if row.get("☑")]
                 if _to_del:
                     st.session_state.positions = [p for i, p in enumerate(st.session_state.positions) if i not in _to_del]
                     st.rerun()
         with _bc2:
-            if st.button("👁 Видимость", use_container_width=True, key="btn_toggle_vis"):
+            if st.button("Видимость", use_container_width=True, key="btn_toggle_vis"):
                 _to_toggle = [i for i, row in _edited.iterrows() if row.get("☑")]
                 if _to_toggle:
                     for i in _to_toggle:
@@ -2265,7 +2310,7 @@ with tab_position:
                             st.session_state.positions[i]["visible"] = not st.session_state.positions[i].get("visible", True)
                     st.rerun()
         with _bc3:
-            if st.button("🧹 Очистить портфель", use_container_width=True, key="btn_clear_pos"):
+            if st.button("Очистить портфель", use_container_width=True, key="btn_clear_pos"):
                 st.session_state.positions = []
                 st.rerun()
 
@@ -2281,8 +2326,8 @@ with tab_position:
         _m3.metric("Σ Δ", f"{_tot_delta:+.2f}")
         _m4.metric("Σ ν", f"{_tot_vega:+.2f}")
 
-        # ── Payoff график (с зонами прибыли/убытка) ──
-        st.markdown("**📈 Payoff (на экспирацию)**")
+        # ── Payoff график с зонами прибыли/убытка ──
+        st.markdown("**Payoff (на экспирацию)**")
         _visible_positions = [p for p in st.session_state.positions if p.get("visible", True)]
         if _visible_positions:
             _strikes_all = [float(p["Страйк"]) for p in _visible_positions if p.get("Страйк") is not None]
@@ -2299,23 +2344,19 @@ with tab_position:
             _breakevens = find_breakevens(_visible_positions, _lo, _hi, comm_func=COMM_FUNC)
             _fig_pay = go.Figure()
 
-            # ── Зоны прибыли/убытка (как в render_exchange_chart) ──
-            _segments = sorted(set(round(s, 6) for s in ([_lo] + sorted(_breakevens) + [_hi])))
-            for _i in range(len(_segments) - 1):
-                _s0, _s1 = _segments[_i], _segments[_i + 1]
-                if _s1 <= _s0: continue
-                _mid = 0.5 * (_s0 + _s1)
-                try:
-                    _mid_pnl = float(compute_payoff(_visible_positions, [_mid], comm_func=COMM_FUNC)[0])
-                except Exception:
-                    _mid_pnl = 0.0
-                _fig_pay.add_vrect(
-                    x0=_s0, x1=_s1,
-                    fillcolor=("rgba(0,220,80,0.22)" if _mid_pnl > 0 else "rgba(255,40,40,0.18)"),
-                    line_width=0, layer="below",
-                )
+            # Зоны прибыли/убытка заливкой под линией
+            _pos_pnl = np.where(_payoff >= 0, _payoff, 0)
+            _neg_pnl = np.where(_payoff <= 0, _payoff, 0)
 
-            # ── Линия P&L ──
+            _fig_pay.add_trace(go.Scatter(x=_prices_arr, y=_pos_pnl, mode="lines",
+                                          line=dict(color="#0E9F6E", width=1),
+                                          fill="tozeroy", fillcolor="rgba(0,220,80,0.22)",
+                                          name="Прибыль", hoverinfo="skip"))
+            _fig_pay.add_trace(go.Scatter(x=_prices_arr, y=_neg_pnl, mode="lines",
+                                          line=dict(color="#E02424", width=1),
+                                          fill="tozeroy", fillcolor="rgba(255,40,40,0.18)",
+                                          name="Убыток", hoverinfo="skip"))
+
             _fig_pay.add_trace(go.Scatter(x=_prices_arr, y=_payoff, mode="lines",
                                           line=dict(color="#1D4ED8", width=2), name="P&L"))
             _fig_pay.add_hline(y=0, line=dict(color="#444", width=1))
@@ -2341,8 +2382,8 @@ with tab_position:
         else:
             st.caption("Нет видимых позиций.")
 
-        # ── OHLC-график с P&L-зонами: один dropdown на три ТФ ──
-        st.markdown("**📊 График цены с зонами P&L**")
+        # ── OHLC-график с P&L-зонами ──
+        st.markdown("**График цены с зонами P&L**")
         try:
             _secid_chart = resolve_underlying_secid(_asset_now, _atype_now)
             _eng_chart, _mkt_chart = _get_engine_market(_atype_now)
@@ -2376,7 +2417,7 @@ with tab_position:
         else:
             st.info("Не удалось определить инструмент для графиков.")
 
-# ============================ ВКЛАДКА 4: ГРАФИК (кластеры) ============================
+# ============================ ВКЛАДКА 4: ГРАФИК ============================
 with tab_chart:
     st.markdown("### Кластерный анализ")
     _asset_chart = ticker.upper()
@@ -2408,20 +2449,16 @@ with tab_chart:
         )
         _tf_int_c, _tf_days_c = TF_PARAMS_MAP[_tf_sel_chart]
 
-        # Кластеры ВСЕГДА считаются на H1 и строго внутри A–B из сетапа
         _h1_int, _h1_days = TF_PARAMS_MAP["H1"]
         _df_h1 = fetch_bars(_secid, interval=_h1_int, days=_h1_days,
                              engine=_eng, market=_mkt)
 
-        # Ограничиваем бары диапазоном A–B: бар попадает, если его high/low
-        # пересекается с [A, B]. Профиль считается только по этим барам.
         if _df_h1.empty:
             _clusters_h1 = []
         else:
             _df_h1_ab = _df_h1[
                 (_df_h1["high"] >= _range_lo) & (_df_h1["low"] <= _range_hi)
             ].reset_index(drop=True)
-
             if _df_h1_ab.empty:
                 _clusters_h1 = []
             else:
@@ -2430,7 +2467,6 @@ with tab_chart:
                     threshold_pct=_sens_slider, sensitivity=3.0,
                 )
 
-        # Свечи — на выбранном ТФ
         _df_display = fetch_bars(_secid, interval=_tf_int_c, days=_tf_days_c,
                                   engine=_eng, market=_mkt)
         if _df_display.empty:
@@ -2459,6 +2495,16 @@ with tab_alerts:
     if not summary_all:
         st.info("Нет данных.")
     else:
+        if "alerts_view_mode" not in st.session_state:
+            st.session_state.alerts_view_mode = "Таблица"
+        _alerts_view = st.radio(
+            "Вид оповещений", ["Таблица", "Карточки (мобильный)"],
+            index=(0 if st.session_state.alerts_view_mode == "Таблица" else 1),
+            horizontal=True, key="alerts_view_mode_radio",
+            label_visibility="collapsed",
+        )
+        st.session_state.alerts_view_mode = _alerts_view
+
         _alerts_rows = []
         for x in summary_all:
             _alerts_rows.append({
@@ -2478,5 +2524,30 @@ with tab_alerts:
                 "Комментарий": x.get("comment") or "",
             })
         _df_alerts = pd.DataFrame(_alerts_rows)
-        st.dataframe(_df_alerts, use_container_width=True, hide_index=True, height=520)
+
+        if _alerts_view == "Таблица":
+            st.dataframe(_df_alerts, use_container_width=True, hide_index=True, height=520)
+        else:
+            for x in summary_all:
+                _zn = ZONE_LABEL[x["zone"]][0] if x["zone"] else "—"
+                _dir_emoji = DIR_EMOJI.get(x["dir"], "")
+                _mv = move_tag_html(x.get("move"))
+                _state_icon = {"reached": f"{BELL}", "armed": "⏳", "expired": "⌛", "none": "—"}.get(x["state"], "—")
+                _state_txt = {"reached": "отработано", "armed": "ожидает", "expired": "снят", "none": "—"}.get(x["state"], "—")
+                _state_color = {"reached": "#C2740A", "armed": "#1D4ED8", "expired": "#5A6577", "none": "#5A6577"}.get(x["state"], "#5A6577")
+                
+                with st.container(border=True):
+                    st.markdown(
+                        f"<div style='display:flex; justify-content:space-between; align-items:center;'>"
+                        f"<div style='font-weight:800; font-size:1.05rem;'>{_dir_emoji} {x['ticker']}</div>"
+                        f"<div style='font-family:var(--mono); font-weight:700; color:{_state_color};'>{_state_icon} {_state_txt}</div>"
+                        f"</div>"
+                        f"<div style='font-size:0.8rem; color:var(--muted); margin-top:4px;'>"
+                        f"<b>Направление:</b> {x['dir']} · <b>Зона:</b> {_zn}<br>"
+                        f"<b>A:</b> {fmt_px(x['a'], dec)} · <b>B:</b> {fmt_px(x['b'], dec)}<br>"
+                        f"<b>Ур. покупок:</b> {fmt_px(x['level'], dec) if x['level'] else '—'}<br>"
+                        f"<b>Стратегия:</b> {x['act']}<br>"
+                        f"<b>Комментарий:</b> {x.get('comment') or '—'} {_mv}</div>",
+                        unsafe_allow_html=True
+                    )
         st.caption(f"Всего: **{len(_df_alerts)}** записей · сработало: **{hot_count}**")
