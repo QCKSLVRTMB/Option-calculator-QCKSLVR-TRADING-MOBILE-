@@ -694,79 +694,131 @@ def fetch_last_price_from_iss(secid, asset_type_ui):
         if val and val > 0: return {"last": float(val)}
     return {"last": None}
 
-# ============================ КЛАСТЕРНЫЙ АНАЛИЗ ============================
-def compute_clusters(df, price_min, price_max, sensitivity_abs):
-    """Группирует бары в ценовые кластеры по close-цене."""
-    if df is None or df.empty: return []
+# ============================ КЛАСТЕРНЫЙ АНАЛИЗ (НАЛОЖЕНИЕ ПРЯМОУГОЛЬНИКОВ) ============================
+def compute_cluster_profile(df, price_min, price_max, sensitivity, n_levels=100):
+    """
+    Вычисляет профиль кластеров по методу наложения прямоугольников.
+    Возвращает (buy_profile, sell_profile, price_levels).
+    """
+    if df is None or df.empty:
+        return np.array([]), np.array([]), np.array([])
+    
     mask = (df["high"] >= price_min) & (df["low"] <= price_max)
-    df_in = df[mask].copy()
-    if df_in.empty: return []
-    df_in = df_in.sort_values("close").reset_index(drop=True)
-
-    clusters = []
-    current = {
-        "price_low": float(df_in.iloc[0]["low"]),
-        "price_high": float(df_in.iloc[0]["high"]),
-        "price_center": float(df_in.iloc[0]["close"]),
-        "volume": float(df_in.iloc[0]["volume"]),
-        "count": 1,
-        "first_date": df_in.iloc[0]["begin"],
-        "last_date": df_in.iloc[0]["begin"],
-    }
-    for _, row in df_in.iloc[1:].iterrows():
-        close = float(row["close"])
-        if abs(close - current["price_center"]) <= sensitivity_abs:
-            current["price_low"] = min(current["price_low"], float(row["low"]))
-            current["price_high"] = max(current["price_high"], float(row["high"]))
-            current["price_center"] = (
-                current["price_center"] * current["count"] + close
-            ) / (current["count"] + 1)
-            current["volume"] += float(row["volume"])
-            current["count"] += 1
-            current["last_date"] = row["begin"]
+    df_in = df[mask].copy().reset_index(drop=True)
+    if df_in.empty:
+        return np.array([]), np.array([]), np.array([])
+    
+    # Фильтрация по объёму: бар значимый, если volume > двух предыдущих
+    significant_mask = [False] * len(df_in)
+    for i in range(2, len(df_in)):
+        vol = float(df_in.iloc[i]["volume"])
+        vol_prev1 = float(df_in.iloc[i-1]["volume"])
+        vol_prev2 = float(df_in.iloc[i-2]["volume"])
+        if vol > vol_prev1 and vol > vol_prev2:
+            significant_mask[i] = True
+    
+    # Бары 10:00 (открытие сессии) — всегда включаем
+    for i in range(len(df_in)):
+        ts = df_in.iloc[i]["begin"]
+        if hasattr(ts, 'hour') and ts.hour == 10 and ts.minute == 0:
+            significant_mask[i] = True
+    
+    # Если нет значимых баров — берём все
+    if sum(significant_mask) == 0:
+        significant_mask = [True] * len(df_in)
+    
+    df_sig = df_in[significant_mask]
+    
+    # Дискретизация ценового диапазона
+    price_levels = np.linspace(price_min, price_max, n_levels)
+    buy_profile = np.zeros(n_levels)
+    sell_profile = np.zeros(n_levels)
+    
+    for _, row in df_sig.iterrows():
+        open_p = float(row["open"])
+        close_p = float(row["close"])
+        high_p = float(row["high"])
+        low_p = float(row["low"])
+        
+        if open_p < close_p:
+            # Бычий бар: диапазон [low, close] — фиолетовый
+            bar_low = low_p
+            bar_high = close_p
+            profile = buy_profile
+        elif open_p > close_p:
+            # Медвежий бар: диапазон [close, high] — розовый
+            bar_low = close_p
+            bar_high = high_p
+            profile = sell_profile
         else:
-            clusters.append(current)
-            current = {
-                "price_low": float(row["low"]),
-                "price_high": float(row["high"]),
-                "price_center": close,
-                "volume": float(row["volume"]),
-                "count": 1,
-                "first_date": row["begin"],
-                "last_date": row["begin"],
-            }
-    clusters.append(current)
-    clusters.sort(key=lambda c: c["price_center"])
-    return clusters
+            continue  # дойжи игнорируем
+        
+        mask_level = (price_levels >= bar_low) & (price_levels <= bar_high)
+        profile[mask_level] += 1
+    
+    # Применяем порог чувствительности
+    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
+    threshold = max_overlaps * (1 - sensitivity / 100.0)
+    
+    buy_profile[buy_profile < threshold] = 0
+    sell_profile[sell_profile < threshold] = 0
+    
+    return buy_profile, sell_profile, price_levels
 
-def build_cluster_chart(df, clusters, price_min, price_max,
-                        current_price, tf_name, sensitivity):
-    """Строит свечной график + объём + фиолетовые кластеры (прозрачность 25%)."""
+
+def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
+                        price_min, price_max, current_price, tf_name, sensitivity):
+    """Строит свечной график + объём + кластеры-полосы (наложение прямоугольников)."""
     fig = make_subplots(
         rows=2, cols=1, shared_xaxes=True,
         vertical_spacing=0.05, row_heights=[0.75, 0.25],
         specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
 
+    # Свечи
     fig.add_trace(go.Ohlc(
         x=df["begin"], open=df["open"], high=df["high"],
         low=df["low"], close=df["close"],
         increasing_line_color="black", decreasing_line_color="black",
-        name="Цена", showlegend=False),
-        row=1, col=1, secondary_y=False)
+        name="Цена", showlegend=False
+    ), row=1, col=1, secondary_y=False)
 
+    # Объём
     fig.add_trace(go.Bar(
         x=df["begin"], y=df["volume"], marker_color="black",
-        name="Объём", showlegend=False), row=2, col=1)
+        name="Объём", showlegend=False
+    ), row=2, col=1)
 
-    # 🔧 Фиолетовые кластеры с фиксированной прозрачностью 25%
-    for cl in clusters:
-        fig.add_shape(
-            type="rect",
-            xref="x domain", x0=0, x1=1,
-            yref="y", y0=cl["price_low"], y1=cl["price_high"],
-            fillcolor="rgba(156, 0, 255, 0.25)",  # 25% прозрачность
-            line=dict(color="rgba(156, 0, 255, 0.6)", width=1),
-            layer="below", row=1, col=1)
+    # 🔧 Кластеры — горизонтальные полосы
+    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
+    price_step = (price_max - price_min) / max(len(price_levels) - 1, 1)
+    
+    for i, price in enumerate(price_levels):
+        b = buy_profile[i]
+        s = sell_profile[i]
+        
+        # Фиолетовые полосы (покупки)
+        if b > 0:
+            alpha = 0.15 + 0.60 * (b / max_overlaps)
+            fig.add_shape(
+                type="rect",
+                xref="x domain", x0=0, x1=1,
+                yref="y", y0=price - price_step/2, y1=price + price_step/2,
+                fillcolor=f"rgba(156, 0, 255, {alpha:.2f})",
+                line=dict(width=0),
+                layer="below", row=1, col=1
+            )
+        
+        # Розовые полосы (продажи)
+        if s > 0:
+            alpha = 0.15 + 0.60 * (s / max_overlaps)
+            fig.add_shape(
+                type="rect",
+                xref="x domain", x0=0, x1=1,
+                yref="y", y0=price - price_step/2, y1=price + price_step/2,
+                fillcolor=f"rgba(251, 146, 240, {alpha:.2f})",
+                line=dict(width=0),
+                layer="below", row=1, col=1
+            )
 
     # Линии A и B
     fig.add_hline(y=price_min, line=dict(color="#0E9F6E", width=2, dash="dash"),
@@ -787,11 +839,12 @@ def build_cluster_chart(df, clusters, price_min, price_max,
                       row=1, col=1)
 
     fig.update_layout(
-        title=f"{tf_name} · кластеров: {len(clusters)} · чувств.: {sensitivity:.0f}/100",
+        title=f"{tf_name} · чувств.: {sensitivity}/100",
         height=420,
         margin=dict(l=6, r=6, t=40, b=12),
         plot_bgcolor="white", paper_bgcolor="white",
-        hovermode="x unified", showlegend=False)
+        hovermode="x unified", showlegend=False
+    )
 
     _x_min = df["begin"].min()
     _x_max = df["begin"].max()
@@ -810,7 +863,6 @@ def build_cluster_chart(df, clusters, price_min, price_max,
 
 # ============================ БИРЖЕВОЙ ГРАФИК ============================
 def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
-    """Рисует свечной график + объём (без выходных)."""
     if df is None or df.empty:
         st.info(f"Нет данных для {title}"); return
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
@@ -1607,6 +1659,8 @@ with tab_position:
     _all_series_pos = fetch_all_series_for_asset(_asset_now, _atype_now) or []
     if not _all_series_pos:
         st.warning(f"Нет доступных серий для {_asset_now} ({_atype_now}). Сначала загрузите серии на вкладке «Доска».")
+        _series_now = ""
+        _expiry_now = ""
     else:
         _series_labels_pos = [format_series_label(s["expiry"]) for s in _all_series_pos]
         _series_by_label_pos = {lab: s for lab, s in zip(_series_labels_pos, _all_series_pos)}
@@ -1638,77 +1692,80 @@ with tab_position:
 
         with st.container(border=True):
             st.markdown("**➕ Добавить позицию**")
-            try: board = fetch_optionboard(_asset_now, _atype_now, _series_now)
-            except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
-            if board:
-                calls = board.get("call") or []; puts = board.get("put") or []
-                central = board.get("central_strike")
-                c_map = {c["strike"]: c for c in calls if c.get("strike") is not None}
-                p_map = {p["strike"]: p for p in puts if p.get("strike") is not None}
-                all_strikes = sorted(set(c_map.keys()) | set(p_map.keys()))
-                with st.form("add_position_form", clear_on_submit=False):
-                    _f1c1, _f1c2 = st.columns(2)
-                    with _f1c1: opt_type = st.selectbox("Опцион", ["Call", "Put"], key="form_opt_type")
-                    with _f1c2:
-                        side_ui = st.selectbox("Направление", ["Покупка", "Продажа"], key="form_side")
-                        side = "Buy" if side_ui == "Покупка" else "Sell"
-                    _f2c1, _f2c2 = st.columns(2)
-                    with _f2c1:
-                        default_idx = 0
-                        if central is not None and all_strikes:
-                            try: default_idx = all_strikes.index(min(all_strikes, key=lambda s: abs(float(s) - float(central))))
-                            except ValueError: default_idx = 0
-                        chosen_strike = st.selectbox("Страйк", all_strikes, index=default_idx, key="form_strike")
-                    with _f2c2: qty_input = st.number_input("Кол-во", min_value=1, value=1, step=1, key="form_qty")
-                    ref_opt = (c_map.get(chosen_strike, {}) if opt_type == "Call" else p_map.get(chosen_strike, {}))
-                    _auto_price = _get_board_price(chosen_strike, opt_type, side, c_map, p_map)
-                    _f4c1, _f4c2 = st.columns(2)
-                    with _f4c1:
-                        price_input = st.number_input("Цена, ₽ (0 = авто)", min_value=0.0, value=0.0,
-                                                      step=0.01, format="%.4f", key="form_price")
-                    with _f4c2:
-                        st.text_input("Тикер", value=ref_opt.get("secid", "—"), disabled=True, key="form_ticker_disp")
-                    use_auto_price = True
-                    if chosen_strike is not None and _auto_price > 0:
-                        _sign = "+" if side == "Buy" else "-"
-                        _letter = "C" if opt_type == "Call" else "P"
-                        _k_str = str(int(chosen_strike)) if float(chosen_strike).is_integer() else f"{chosen_strike:.2f}"
-                        _label = f"{_sign}{_letter}{_k_str} {_auto_price:.4f}".replace(".", ",")
-                        st.markdown(
-                            f"<div style='background:#E3E9FE;border-radius:8px;padding:5px 9px;"
-                            f"font-size:.75rem;color:#1E3A8A;margin:4px 0;font-family:var(--mono);'>"
-                            f"Цена из доски: <b>{_label} ₽</b> ({'покупка' if side=='Buy' else 'продажа'})</div>",
-                            unsafe_allow_html=True)
-                        use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
-                    submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
-                    if submitted:
-                        if chosen_strike is None:
-                            st.error("Укажите страйк.")
-                        else:
-                            final_pos_price = None; _src_label = ""
-                            if use_auto_price and _auto_price > 0:
-                                final_pos_price = float(_auto_price); _src_label = " (из доски)"
-                            if final_pos_price is None and price_input > 0:
-                                final_pos_price = float(price_input); _src_label = " (ручная)"
-                            if final_pos_price is None or final_pos_price <= 0:
-                                st.error("Укажите цену > 0.")
+            if not (_asset_now and _atype_now and _series_now):
+                st.warning("Сначала выберите актив и серию.")
+            else:
+                try: board = fetch_optionboard(_asset_now, _atype_now, _series_now)
+                except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
+                if board:
+                    calls = board.get("call") or []; puts = board.get("put") or []
+                    central = board.get("central_strike")
+                    c_map = {c["strike"]: c for c in calls if c.get("strike") is not None}
+                    p_map = {p["strike"]: p for p in puts if p.get("strike") is not None}
+                    all_strikes = sorted(set(c_map.keys()) | set(p_map.keys()))
+                    with st.form("add_position_form", clear_on_submit=False):
+                        _f1c1, _f1c2 = st.columns(2)
+                        with _f1c1: opt_type = st.selectbox("Опцион", ["Call", "Put"], key="form_opt_type")
+                        with _f1c2:
+                            side_ui = st.selectbox("Направление", ["Покупка", "Продажа"], key="form_side")
+                            side = "Buy" if side_ui == "Покупка" else "Sell"
+                        _f2c1, _f2c2 = st.columns(2)
+                        with _f2c1:
+                            default_idx = 0
+                            if central is not None and all_strikes:
+                                try: default_idx = all_strikes.index(min(all_strikes, key=lambda s: abs(float(s) - float(central))))
+                                except ValueError: default_idx = 0
+                            chosen_strike = st.selectbox("Страйк", all_strikes, index=default_idx, key="form_strike")
+                        with _f2c2: qty_input = st.number_input("Кол-во", min_value=1, value=1, step=1, key="form_qty")
+                        ref_opt = (c_map.get(chosen_strike, {}) if opt_type == "Call" else p_map.get(chosen_strike, {}))
+                        _auto_price = _get_board_price(chosen_strike, opt_type, side, c_map, p_map)
+                        _f4c1, _f4c2 = st.columns(2)
+                        with _f4c1:
+                            price_input = st.number_input("Цена, ₽ (0 = авто)", min_value=0.0, value=0.0,
+                                                          step=0.01, format="%.4f", key="form_price")
+                        with _f4c2:
+                            st.text_input("Тикер", value=ref_opt.get("secid", "—"), disabled=True, key="form_ticker_disp")
+                        use_auto_price = True
+                        if chosen_strike is not None and _auto_price > 0:
+                            _sign = "+" if side == "Buy" else "-"
+                            _letter = "C" if opt_type == "Call" else "P"
+                            _k_str = str(int(chosen_strike)) if float(chosen_strike).is_integer() else f"{chosen_strike:.2f}"
+                            _label = f"{_sign}{_letter}{_k_str} {_auto_price:.4f}".replace(".", ",")
+                            st.markdown(
+                                f"<div style='background:#E3E9FE;border-radius:8px;padding:5px 9px;"
+                                f"font-size:.75rem;color:#1E3A8A;margin:4px 0;font-family:var(--mono);'>"
+                                f"Цена из доски: <b>{_label} ₽</b> ({'покупка' if side=='Buy' else 'продажа'})</div>",
+                                unsafe_allow_html=True)
+                            use_auto_price = st.checkbox("🎯 Авто-цена", value=True, key="form_use_auto_price")
+                        submitted = st.form_submit_button("➕ Добавить", type="primary", use_container_width=True)
+                        if submitted:
+                            if chosen_strike is None:
+                                st.error("Укажите страйк.")
                             else:
-                                signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
-                                st.session_state.positions.append({
-                                    "_id": _new_position_id(), "Тип инструмента": "Опцион",
-                                    "Опцион": opt_type, "Направление": side, "Страйк": chosen_strike,
-                                    "Эксп.": _expiry_now, "Тикер": ref_opt.get("secid", "—"),
-                                    "Кол-во": signed_qty, "Цена": float(final_pos_price),
-                                    "Теор.цена": float(ref_opt.get("theorprice") or 0),
-                                    "Дельта": ref_opt.get("delta"), "Гамма": ref_opt.get("gamma"),
-                                    "Вега": ref_opt.get("vega"), "Тета": ref_opt.get("theta"),
-                                    "Ро": ref_opt.get("rho"), "visible": True,
-                                    "_vol": float(ref_opt.get("volatility") or 20.0),
-                                    "_r": 0.0, "_q": 0.0,
-                                    "_series_code": _series_now, "_asset": _asset_now, "_atype": _atype_now,
-                                })
-                                st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f}₽{_src_label}")
-                                st.rerun()
+                                final_pos_price = None; _src_label = ""
+                                if use_auto_price and _auto_price > 0:
+                                    final_pos_price = float(_auto_price); _src_label = " (из доски)"
+                                if final_pos_price is None and price_input > 0:
+                                    final_pos_price = float(price_input); _src_label = " (ручная)"
+                                if final_pos_price is None or final_pos_price <= 0:
+                                    st.error("Укажите цену > 0.")
+                                else:
+                                    signed_qty = int(qty_input) if side == "Buy" else -int(qty_input)
+                                    st.session_state.positions.append({
+                                        "_id": _new_position_id(), "Тип инструмента": "Опцион",
+                                        "Опцион": opt_type, "Направление": side, "Страйк": chosen_strike,
+                                        "Эксп.": _expiry_now, "Тикер": ref_opt.get("secid", "—"),
+                                        "Кол-во": signed_qty, "Цена": float(final_pos_price),
+                                        "Теор.цена": float(ref_opt.get("theorprice") or 0),
+                                        "Дельта": ref_opt.get("delta"), "Гамма": ref_opt.get("gamma"),
+                                        "Вега": ref_opt.get("vega"), "Тета": ref_opt.get("theta"),
+                                        "Ро": ref_opt.get("rho"), "visible": True,
+                                        "_vol": float(ref_opt.get("volatility") or 20.0),
+                                        "_r": 0.0, "_q": 0.0,
+                                        "_series_code": _series_now, "_asset": _asset_now, "_atype": _atype_now,
+                                    })
+                                    st.success(f"✓ {side_ui} {opt_type} {chosen_strike} × {qty_input} по {final_pos_price:.4f}₽{_src_label}")
+                                    st.rerun()
 
     st.markdown("**📋 Текущие позиции**")
     if not st.session_state.positions:
@@ -1812,352 +1869,4 @@ with tab_position:
             _tot_pnl += _pl
             _tot_delta += (p.get("Дельта") or 0) * _q; _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q; _tot_theta += (p.get("Тета") or 0) * _q
-        _pnl_color = "#00a651" if _tot_pnl > 0 else ("#d32f2f" if _tot_pnl < 0 else "#333")
-        st.markdown(
-            f"<div style='background:#f9fbfd;border-radius:8px;padding:6px 8px;font-size:.78rem;"
-            f"display:flex;gap:8px;flex-wrap:wrap;justify-content:space-around;'>"
-            f"<span>P&L: <b style='color:{_pnl_color};'>{_tot_pnl:+,.2f}₽</b></span>"
-            f"<span>Δ: <b>{_tot_delta:+.2f}</b></span><span>Γ: <b>{_tot_gamma:+.3f}</b></span>"
-            f"<span>ν: <b>{_tot_vega:+.2f}</b></span><span>Θ: <b>{_tot_theta:+.2f}</b></span></div>",
-            unsafe_allow_html=True)
-    st.markdown("**📈 Профиль позиции**")
-    payoff_positions = [p for p in st.session_state.positions if p.get("visible", True)]
-    if not payoff_positions:
-        st.caption("Нет видимых позиций.")
-    else:
-        _all_exp = []
-        for p in payoff_positions:
-            _e = p.get("Эксп.", "—")
-            if _e and _e != "—":
-                try: _all_exp.append(datetime.strptime(_e, "%Y-%m-%d").date())
-                except Exception: pass
-        _anchor_date = max(_all_exp) if _all_exp else None
-        _anchor_str = _anchor_date.strftime("%Y-%m-%d") if _anchor_date else None
-        F_current = st.session_state.get("_current_market_price")
-        all_pos_strikes = sorted({float(p["Страйк"]) for p in payoff_positions if p.get("Страйк") is not None})
-        if not all_pos_strikes:
-            _ba_prices = [float(p["Цена"]) for p in payoff_positions if p.get("Опцион") == "БА"]
-            if _ba_prices: all_pos_strikes = _ba_prices
-        if not all_pos_strikes: st.caption("Нет данных.")
-        else:
-            _range_pts = list(all_pos_strikes)
-            if F_current: _range_pts.append(F_current)
-            s_min = min(_range_pts) * 0.85; s_max = max(_range_pts) * 1.15
-            S_arr = np.linspace(s_min, s_max, 400)
-            pnl_arr = compute_payoff(payoff_positions, S_arr, comm_func=None, anchor_expiry=_anchor_str)
-            be_points = find_breakevens(payoff_positions, s_min, s_max, comm_func=None, anchor_expiry=_anchor_str)
-            fig_pf = go.Figure()
-            fig_pf.add_trace(go.Scatter(x=S_arr, y=np.where(pnl_arr >= 0, pnl_arr, 0),
-                                        fill="tozeroy", fillcolor="rgba(14,159,110,0.20)",
-                                        line=dict(width=0), mode="lines", name="Прибыль", hoverinfo="skip"))
-            fig_pf.add_trace(go.Scatter(x=S_arr, y=np.where(pnl_arr <= 0, pnl_arr, 0),
-                                        fill="tozeroy", fillcolor="rgba(224,36,36,0.20)",
-                                        line=dict(width=0), mode="lines", name="Убыток", hoverinfo="skip"))
-            fig_pf.add_trace(go.Scatter(x=S_arr, y=pnl_arr, mode="lines",
-                                        line=dict(color="#1D4ED8", width=2.5), name="Экспирация",
-                                        hovertemplate="БА: %{x:.2f} ₽<br>P&L: %{y:+,.2f} ₽<extra></extra>"))
-            fig_pf.add_hline(y=0, line_dash="dot", line_color="#5A6577", line_width=1)
-            for _k in all_pos_strikes:
-                fig_pf.add_vline(x=_k, line_dash="dash", line_color="#9c00ff", line_width=1, opacity=0.4)
-            if F_current:
-                fig_pf.add_vline(x=F_current, line_dash="dot", line_color="#1D4ED8", line_width=1.8)
-            for be in be_points:
-                fig_pf.add_vline(x=be, line_dash="dot", line_color="#0E9F6E", line_width=1.2, opacity=0.7)
-            fig_pf.update_layout(
-                title=dict(text="Профиль позиции (без комиссии)", font=dict(size=11)),
-                xaxis_title="Цена БА, ₽", yaxis_title="P&L, ₽", height=340,
-                margin=dict(l=6, r=6, t=28, b=12),
-                xaxis=dict(tickformat=".0f", fixedrange=True, showspikes=True, spikemode="across",
-                           spikesnap="cursor", spikecolor="#1D4ED8", spikethickness=2, spikedash="solid"),
-                yaxis=dict(tickformat=".2f", fixedrange=True, showspikes=True, spikemode="across",
-                           spikesnap="cursor", spikecolor="#888888", spikethickness=1, spikedash="dot"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(size=9)),
-                hovermode="x unified", dragmode=False)
-            st.plotly_chart(fig_pf, use_container_width=True,
-                            config={"staticPlot": False, "displayModeBar": False, "displaylogo": False,
-                                    "scrollZoom": False, "doubleClick": False, "showTips": False, "responsive": True})
-            _m1, _m2, _m3 = st.columns(3)
-            with _m1: st.metric("Макс +", f"{float(np.max(pnl_arr)):+,.0f} ₽")
-            with _m2: st.metric("Макс −", f"{float(np.min(pnl_arr)):+,.0f} ₽")
-            with _m3: st.metric("ТБ", f"{len(be_points)} шт.")
-
-    # 🔧 БИРЖЕВЫЕ ГРАФИКИ ПОД СПОЙЛЕРАМИ
-    st.markdown("**📊 Биржевые графики**")
-    try:
-        _eng, _mkt = _get_engine_market(_atype_now)
-        _secid_ch = resolve_underlying_secid(_asset_now, _atype_now) or _asset_now
-        _df_d1 = fetch_bars(_secid_ch, interval=24, days=180, engine=_eng, market=_mkt)
-        _df_h1 = fetch_bars(_secid_ch, interval=60, days=25, engine=_eng, market=_mkt)
-        _current_price_ch = st.session_state.get("_current_market_price")
-        for _df, _title, _key in ((_df_d1, f"D1 — {_asset_now}", "chart_d1_tab"),
-                                  (_df_h1, f"H1 — {_asset_now}", "chart_h1_tab")):
-            if _df is None or _df.empty: continue
-            with st.expander(f"📈 {_title}", expanded=False):
-                _render_chart(_df, _title, _key, [], 0.0, 0.0, _current_price_ch)
-    except Exception as e:
-        st.warning(f"Не удалось построить графики: {e}")
-
-# ============================ ВКЛАДКА 4: ГРАФИК С КЛАСТЕРАМИ ============================
-with tab_chart:
-    st.markdown("### 📊 График с кластерным анализом")
-    st.caption(
-        "Кластеры строятся по диапазону точек A и B из таблицы оповещений (или из ручного ввода в сайдбаре). "
-        "Бегунок чувствительности общий для всех таймфреймов."
-    )
-
-    _chart_asset = ticker.upper()
-    _chart_cat = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
-
-    # Определяем диапазон A-B (только из пресета таблицы или ручного ввода)
-    if active_setup:
-        a_val = active_setup.get("a")
-        b_val = active_setup.get("b")
-    elif manual_ab:
-        a_val, b_val = src_a, src_b
-    else:
-        a_val = b_val = None
-
-    if a_val is None or b_val is None or a_val == b_val:
-        st.warning(
-            "Задайте точки A и B в сайдбаре (или выберите актив из таблицы с уровнями). "
-            "Без диапазона кластеры не строятся."
-        )
-    else:
-        price_min = min(a_val, b_val)
-        price_max = max(a_val, b_val)
-        price_range = price_max - price_min
-
-        st.markdown(
-            f"<div style='background:#eef6fb; border-radius:8px; "
-            f"padding:8px 14px; font-size:.85rem; color:#1c5a7a; "
-            f"border-left:4px solid #1e88e5; margin-bottom:12px;'>"
-            f"<b>Диапазон анализа:</b> {price_min:.2f} — {price_max:.2f} "
-            f"(размах {price_range:.2f} п.)</div>",
-            unsafe_allow_html=True)
-
-        # 🔧 Бегунок чувствительности: 0-100, по умолчанию 50 (посередине)
-        # Вправо (100) → POC режим (один крупный кластер)
-        # Влево (0) → высокая детализация (много мелких кластеров)
-        sensitivity = st.slider(
-            "🎚️ Чувствительность кластеров",
-            min_value=0, max_value=100, value=50, step=1,
-            key="chart_cluster_sensitivity",
-            help="Влево (0) — высокая детализация (много мелких кластеров). "
-                 "Вправо (100) — POC режим (один крупный кластер)."
-        )
-        # Преобразование: sensitivity_abs = price_range * sensitivity / 100 * 0.2
-        # При sensitivity=50: 10% от диапазона
-        # При sensitivity=100: 20% от диапазона (POC)
-        # При sensitivity=0: 0% (каждый бар отдельный кластер)
-        sensitivity_abs = price_range * sensitivity / 100.0 * 0.2
-
-        # Загрузка баров (выходные уже удалены в fetch_bars)
-        try:
-            _eng, _mkt = _get_engine_market(_chart_cat)
-            _secid = resolve_underlying_secid(_chart_asset, _chart_cat) or _chart_asset
-            _df_d = fetch_bars(_secid, interval=24, days=365, engine=_eng, market=_mkt)
-            _df_h1 = fetch_bars(_secid, interval=60, days=180, engine=_eng, market=_mkt)
-            _df_m10 = fetch_bars(_secid, interval=10, days=30, engine=_eng, market=_mkt)
-            _current_price = get_last_close_price(_secid, _eng, _mkt)
-        except Exception as e:
-            st.error(f"Не удалось загрузить данные: {e}")
-            _df_d = _df_h1 = _df_m10 = pd.DataFrame()
-            _current_price = None
-
-        _tf_configs = [
-            ("D1", _df_d, "Дневной (D)", 420),
-            ("H1", _df_h1, "Часовой (H1)", 380),
-            ("M10", _df_m10, "10 минут (M10)", 340),
-        ]
-
-        for tf_key, df, tf_name, height in _tf_configs:
-            st.markdown(f"#### {tf_name}")
-            if df is None or df.empty:
-                st.caption(f"Нет данных для {tf_name}")
-                continue
-
-            clusters = compute_clusters(df, price_min, price_max, sensitivity_abs)
-
-            if not clusters:
-                st.caption(
-                    f"В диапазоне {price_min:.2f}–{price_max:.2f} "
-                    f"нет баров для {tf_name}")
-                continue
-
-            fig = build_cluster_chart(df, clusters, price_min, price_max,
-                                      _current_price, tf_name, sensitivity)
-            st.plotly_chart(fig, use_container_width=True, key=f"chart_{tf_key}")
-
-            with st.expander(f"📋 Кластеры {tf_name} ({len(clusters)} шт.)", expanded=False):
-                _cl_data = []
-                for i, cl in enumerate(clusters):
-                    _cl_data.append({
-                        "#": i + 1,
-                        "Цена min": f"{cl['price_low']:.2f}",
-                        "Цена max": f"{cl['price_high']:.2f}",
-                        "Центр": f"{cl['price_center']:.2f}",
-                        "Объём": f"{cl['volume']:,.0f}",
-                        "Баров": cl["count"],
-                        "Первый": cl["first_date"].strftime("%d.%m %H:%M") if hasattr(cl["first_date"], "strftime") else str(cl["first_date"]),
-                        "Последний": cl["last_date"].strftime("%d.%m %H:%M") if hasattr(cl["last_date"], "strftime") else str(cl["last_date"]),
-                    })
-                st.dataframe(pd.DataFrame(_cl_data), use_container_width=True, hide_index=True)
-
-        st.markdown(
-            "<div style='background:#f6f9fc; border:1px solid #dce8f1; "
-            "border-radius:8px; padding:10px 14px; margin-top:12px; "
-            "font-size:.82rem;'>"
-            "<b style='color:#9c00ff;'>■</b> Фиолетовые зоны — кластеры "
-            "ценового диапазона A-B (прозрачность 25%).<br>"
-            "<b style='color:#0E9F6E;'>— —</b> Точка A (нижняя граница)<br>"
-            "<b style='color:#E02424;'>— —</b> Точка B (верхняя граница)<br>"
-            "<b style='color:#1D4ED8;'>· ·</b> Текущая цена БА"
-            "</div>",
-            unsafe_allow_html=True)
-
-# ============================ ВКЛАДКА 5: ОПОВЕЩЕНИЯ ============================
-with tab_alerts:
-    st.markdown("### Оповещения по уровням")
-    if "alerts_view_mode" not in st.session_state:
-        st.session_state["alerts_view_mode"] = "Карточки"
-    _ctrl1, _ctrl2 = st.columns([1, 1])
-    with _ctrl1:
-        if st.button("🔄 Обновить", use_container_width=True, type="primary", key="alerts_manual_refresh"):
-            st.cache_data.clear(); st.rerun()
-    with _ctrl2:
-        _view_mode = st.radio("Вид", ["Карточки", "Таблица"],
-                              index=0 if st.session_state.alerts_view_mode == "Карточки" else 1,
-                              horizontal=True, label_visibility="collapsed", key="alerts_view_mode_radio")
-        st.session_state.alerts_view_mode = _view_mode
-    deposit, tmap, meta, tariff = load_sheet_data()
-    if meta.get("error"): st.warning(f"⚠ {meta['error']}")
-    rows = []
-    for t, ss in tmap.items():
-        for s in ss:
-            rows.append({"Тикер БА": t, "Категория БА": s.get("category", ""),
-                         "A": s.get("a"), "B": s.get("b"),
-                         "Уровень покупок": s.get("buy_level"),
-                         "Уровень продаж": s.get("sell_level"),
-                         "Движение": s.get("move", ""), "Направление": s.get("dir", ""),
-                         "Комментарий": s.get("comment", "")})
-    alerts_df = pd.DataFrame(rows) if rows else None
-    st.caption("Источник: **Google Sheets** · «Зигзаг» исключён")
-    if alerts_df is None or alerts_df.empty:
-        st.info("Нет данных.")
-    else:
-        @st.fragment(run_every="30s")
-        def _render_alerts_live():
-            _rows_out = []
-            for _, _row in alerts_df.iterrows():
-                _ticker = str(_row["Тикер БА"]).strip()
-                _category = str(_row["Категория БА"]).strip()
-                _lvl_buy = float(_row["Уровень покупок"]) if pd.notna(_row["Уровень покупок"]) else None
-                _lvl_sell = float(_row["Уровень продаж"]) if pd.notna(_row["Уровень продаж"]) else None
-                _move = str(_row.get("Движение", "")).strip()
-                _dir = str(_row.get("Направление", "")).strip()
-                _comment = str(_row.get("Комментарий", "")).strip()
-                _last = None
-                try:
-                    _secid_alert = resolve_underlying_secid(_ticker.upper(), _category)
-                    if _secid_alert:
-                        _eng_alert, _mkt_alert = _get_engine_market(_category)
-                        _last = get_last_close_price(_secid_alert, _eng_alert, _mkt_alert)
-                except Exception: pass
-                if _last is None:
-                    try:
-                        _secid_alert = resolve_underlying_secid(_ticker.upper(), _category)
-                        if _secid_alert:
-                            _info_fb = fetch_last_price_from_iss(_secid_alert, _category)
-                            if _info_fb and _info_fb.get("last"): _last = float(_info_fb["last"])
-                    except Exception: pass
-                if _last and _last > 0 and _lvl_buy is not None and _lvl_sell is not None:
-                    _buy_dev = (_lvl_buy - _last) / _last * 100.0
-                    _sell_dev = (_lvl_sell - _last) / _last * 100.0
-                    _buy_active = _last <= _lvl_buy
-                    _sell_active = _last >= _lvl_sell
-                else:
-                    _buy_dev = _sell_dev = None; _buy_active = _sell_active = False
-                _rows_out.append({
-                    "ticker": _ticker, "category": _category,
-                    "lvl_buy": _lvl_buy, "lvl_sell": _lvl_sell,
-                    "buy_dev_pct": _buy_dev, "sell_dev_pct": _sell_dev,
-                    "market_price": _last, "move": _move, "dir": _dir,
-                    "comment": _comment, "buy_active": _buy_active, "sell_active": _sell_active,
-                })
-            _n_total = len(_rows_out)
-            _n_quotes = sum(1 for _r in _rows_out if _r["market_price"])
-            _n_buy = sum(1 for _r in _rows_out if _r["buy_active"])
-            _n_sell = sum(1 for _r in _rows_out if _r["sell_active"])
-            _s1, _s2, _s3, _s4 = st.columns(4)
-            with _s1: st.metric("Всего", _n_total)
-            with _s2: st.metric("Цены", _n_quotes)
-            with _s3: st.metric("Покупка", _n_buy)
-            with _s4: st.metric("Продажа", _n_sell)
-            st.caption("🔄 30 сек · CLOSE D1")
-            if st.session_state.alerts_view_mode == "Карточки":
-                for _r in _rows_out:
-                    _dir_html = f'<span style="font-size:.6rem;color:#5a6b78;">{"🟩 BULL" if _r.get("dir")=="BULL" else "🟥 BEAR" if _r.get("dir")=="BEAR" else ""}</span>'
-                    _move_html = f'<span style="font-size:.6rem;color:#5a6b78;">{_r["move"]}</span>' if _r.get("move") else ""
-                    _comment_html = f'<div style="font-size:.65rem;color:#5a6b78;margin-top:4px;font-style:italic;">💬 {_r["comment"]}</div>' if _r.get("comment") else ""
-                    _price_str = f"{_r['market_price']:,.2f} ₽" if _r["market_price"] else "— ₽"
-                    _buy_dev_str = f"{_r['buy_dev_pct']:+.2f} %" if _r["buy_dev_pct"] is not None else "—"
-                    _sell_dev_str = f"{_r['sell_dev_pct']:+.2f} %" if _r["sell_dev_pct"] is not None else "—"
-                    _buy_bg = "#0a8f3c" if _r["buy_active"] else "#e6e9ec"
-                    _buy_fg = "#ffffff" if _r["buy_active"] else "#5a6b78"
-                    _sell_bg = "#0a8f3c" if _r["sell_active"] else "#e6e9ec"
-                    _sell_fg = "#ffffff" if _r["sell_active"] else "#5a6b78"
-                    _buy_mark = "✓" if _r["buy_active"] else "·"
-                    _sell_mark = "✓" if _r["sell_active"] else "·"
-                    _lvl_buy_str = fmt_px(_r["lvl_buy"], 2) if _r["lvl_buy"] else "—"
-                    _lvl_sell_str = fmt_px(_r["lvl_sell"], 2) if _r["lvl_sell"] else "—"
-                    st.markdown(
-                        '<div style="border:1px solid #cfd6dc;border-radius:8px;padding:8px 10px;background:#ffffff;margin-bottom:6px;">'
-                        '<div style="display:flex;justify-content:space-between;align-items:baseline;">'
-                        f'<div style="font-size:1.05rem;font-weight:700;color:#111;">{_r["ticker"]} {_dir_html} {_move_html}</div>'
-                        f'<div style="font-size:.98rem;font-weight:700;color:#111;">{_price_str}</div></div>'
-                        f'<div style="font-size:.62rem;color:#5a6b78;margin-top:2px;text-transform:uppercase;">{_r["category"]}</div>'
-                        f'{_comment_html}'
-                        '<div style="display:flex;gap:5px;margin-top:8px;">'
-                        f'<div style="flex:1;background:#f2f4f6;border:1px solid #d8dee3;border-radius:6px;padding:6px 8px;">'
-                        f'<div style="font-size:.55rem;color:#333;font-weight:700;text-transform:uppercase;">Покупка</div>'
-                        f'<div style="font-size:.95rem;font-weight:700;color:#111;margin-top:2px;">{_lvl_buy_str}</div>'
-                        f'<div style="font-size:.72rem;color:#333;margin-top:1px;">{_buy_dev_str}</div></div>'
-                        f'<div style="flex:1;background:#f2f4f6;border:1px solid #d8dee3;border-radius:6px;padding:6px 8px;">'
-                        f'<div style="font-size:.55rem;color:#333;font-weight:700;text-transform:uppercase;">Продажа</div>'
-                        f'<div style="font-size:.95rem;font-weight:700;color:#111;margin-top:2px;">{_lvl_sell_str}</div>'
-                        f'<div style="font-size:.72rem;color:#333;margin-top:1px;">{_sell_dev_str}</div></div></div>'
-                        '<div style="display:flex;gap:5px;margin-top:7px;">'
-                        f'<div style="flex:1;text-align:center;padding:5px;border-radius:6px;font-size:.78rem;font-weight:700;background:{_buy_bg};color:{_buy_fg};">{_buy_mark} ПОКУПКА</div>'
-                        f'<div style="flex:1;text-align:center;padding:5px;border-radius:6px;font-size:.78rem;font-weight:700;background:{_sell_bg};color:{_sell_fg};">{_sell_mark} ПРОДАЖА</div></div></div>',
-                        unsafe_allow_html=True)
-            else:
-                _tbl_rows = []
-                for _r in _rows_out:
-                    _tbl_rows.append({"Тикер": _r["ticker"], "Кат.": _r["category"],
-                                      "Напр.": "🟩" if _r.get("dir")=="BULL" else "🟥" if _r.get("dir")=="BEAR" else "—",
-                                      "Движ.": _r.get("move", ""), "Покупка": _r["lvl_buy"],
-                                      "ΔП%": _r["buy_dev_pct"], "Продажа": _r["lvl_sell"],
-                                      "ΔПр%": _r["sell_dev_pct"], "Цена": _r["market_price"],
-                                      "✓П": _r["buy_active"], "✓Пр": _r["sell_active"],
-                                      "Коммент.": _r.get("comment", "")})
-                _df_out = pd.DataFrame(_tbl_rows)
-                def _style_alert_row(_row):
-                    _styles = []
-                    for _col in _row.index:
-                        _style = ""
-                        if _col in ("✓П", "✓Пр"):
-                            if _row[_col] is True: _style = "background-color:#0a8f3c;color:#ffffff;font-weight:700;"
-                        elif _col == "ΔП%" and _row[_col] is not None:
-                            _style = "color:#00a651;font-weight:700;" if _row[_col] <= 0 else "color:#d32f2f;"
-                        elif _col == "ΔПр%" and _row[_col] is not None:
-                            _style = "color:#00a651;font-weight:700;" if _row[_col] >= 0 else "color:#d32f2f;"
-                        _styles.append(_style)
-                    return _styles
-                st.dataframe(
-                    _df_out.style.apply(_style_alert_row, axis=1).format({
-                        "Покупка": "{:,.2f}", "Продажа": "{:,.2f}", "ΔП%": "{:+.2f}%",
-                        "ΔПр%": "{:+.2f}%", "Цена": "{:,.2f}",
-                        "✓П": lambda v: "✓" if v else "·", "✓Пр": lambda v: "✓" if v else "·",
-                    }, na_rep="—"),
-                    use_container_width=True, hide_index=True, height=min(120 + 30 * len(_df_out), 480))
-        _render_alerts_live()
+        _pnl_color = "#00a651" if _tot_pnl > 0 else ("#d32f2
