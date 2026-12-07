@@ -656,7 +656,7 @@ def fetch_bars(secid, interval=24, days=180, engine="futures", market="forts"):
     df = df.dropna(subset=["begin", "open", "high", "low", "close"])
     df = df[df["begin"] >= pd.Timestamp("2000-01-01")]
     df = df[(df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)]
-    df = df[df["begin"].dt.dayofweek < 5]
+    df = df[df["begin"].dt.dayofweek < 5]  # Удаление выходных
     return df.sort_values("begin").reset_index(drop=True)
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -696,16 +696,11 @@ def fetch_last_price_from_iss(secid, asset_type_ui):
 
 # ============================ КЛАСТЕРНЫЙ АНАЛИЗ ============================
 def compute_clusters(df, price_min, price_max, sensitivity_abs):
-    """
-    Группирует бары в ценовые кластеры по close-цене.
-    sensitivity_abs — абсолютная чувствительность в рублях.
-    """
-    if df is None or df.empty:
-        return []
+    """Группирует бары в ценовые кластеры по close-цене."""
+    if df is None or df.empty: return []
     mask = (df["high"] >= price_min) & (df["low"] <= price_max)
     df_in = df[mask].copy()
-    if df_in.empty:
-        return []
+    if df_in.empty: return []
     df_in = df_in.sort_values("close").reset_index(drop=True)
 
     clusters = []
@@ -746,7 +741,7 @@ def compute_clusters(df, price_min, price_max, sensitivity_abs):
 
 def build_cluster_chart(df, clusters, price_min, price_max,
                         current_price, tf_name, sensitivity):
-    """Строит свечной график + объём + фиолетовые кластеры."""
+    """Строит свечной график + объём + фиолетовые кластеры (прозрачность 25%)."""
     fig = make_subplots(
         rows=2, cols=1, shared_xaxes=True,
         vertical_spacing=0.05, row_heights=[0.75, 0.25],
@@ -758,20 +753,18 @@ def build_cluster_chart(df, clusters, price_min, price_max,
         increasing_line_color="black", decreasing_line_color="black",
         name="Цена", showlegend=False),
         row=1, col=1, secondary_y=False)
+
     fig.add_trace(go.Bar(
         x=df["begin"], y=df["volume"], marker_color="black",
         name="Объём", showlegend=False), row=2, col=1)
 
-    # Фиолетовые кластеры — насыщенность пропорциональна объёму
-    max_vol = max((c["volume"] for c in clusters), default=1)
+    # 🔧 Фиолетовые кластеры с фиксированной прозрачностью 25%
     for cl in clusters:
-        vol_ratio = cl["volume"] / max_vol if max_vol > 0 else 0.5
-        opacity = 0.15 + 0.55 * vol_ratio
         fig.add_shape(
             type="rect",
             xref="x domain", x0=0, x1=1,
             yref="y", y0=cl["price_low"], y1=cl["price_high"],
-            fillcolor=f"rgba(156, 0, 255, {opacity:.2f})",
+            fillcolor="rgba(156, 0, 255, 0.25)",  # 25% прозрачность
             line=dict(color="rgba(156, 0, 255, 0.6)", width=1),
             layer="below", row=1, col=1)
 
@@ -794,7 +787,7 @@ def build_cluster_chart(df, clusters, price_min, price_max,
                       row=1, col=1)
 
     fig.update_layout(
-        title=f"{tf_name} · кластеров: {len(clusters)} · чувств.: {sensitivity:.1f}%",
+        title=f"{tf_name} · кластеров: {len(clusters)} · чувств.: {sensitivity:.0f}/100",
         height=420,
         margin=dict(l=6, r=6, t=40, b=12),
         plot_bgcolor="white", paper_bgcolor="white",
@@ -811,10 +804,41 @@ def build_cluster_chart(df, clusters, price_min, price_max,
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
                          rangeslider_visible=False, row=1, col=1)
         fig.update_xaxes(type="date", range=[_x_min, _x_ext],
-                         showgrid=True, gridcolor="rgba(0,0,0,0.05)",
-                         row=2, col=1)
+                         showgrid=True, gridcolor="rgba(0,0,0,0.05)", row=2, col=1)
 
     return fig
+
+# ============================ БИРЖЕВОЙ ГРАФИК ============================
+def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
+    """Рисует свечной график + объём (без выходных)."""
+    if df is None or df.empty:
+        st.info(f"Нет данных для {title}"); return
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
+                        row_heights=[0.75, 0.25], specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+    fig.add_trace(go.Ohlc(x=df["begin"], open=df["open"], high=df["high"], low=df["low"],
+                          close=df["close"], increasing_line_color="black",
+                          decreasing_line_color="black", name="Цена", showlegend=False),
+                  row=1, col=1, secondary_y=False)
+    fig.add_trace(go.Bar(x=df["begin"], y=df["volume"], marker_color="black",
+                         name="Объём", showlegend=False), row=2, col=1)
+    fig.update_layout(title=dict(text=title, font=dict(size=11)), height=320,
+                      margin=dict(l=6, r=6, t=28, b=12), plot_bgcolor="white",
+                      paper_bgcolor="white", hovermode=False, showlegend=False)
+    _x_min = df["begin"].min(); _x_max = df["begin"].max()
+    if pd.notna(_x_min) and pd.notna(_x_max):
+        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
+        if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
+        _x_ext = _x_max + _step * 15
+        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
+                         gridcolor="rgba(0,0,0,0.05)", rangeslider_visible=False,
+                         row=1, col=1, showspikes=False, fixedrange=True)
+        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
+                         gridcolor="rgba(0,0,0,0.05)", row=2, col=1, showspikes=False, fixedrange=True)
+    if current_price:
+        fig.add_hline(y=current_price, line=dict(color="#1D4ED8", width=2, dash="dash"), row=1, col=1)
+    st.plotly_chart(fig, use_container_width=True, key=key,
+                    config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
+                            "scrollZoom": False, "doubleClick": False, "showTips": False, "responsive": True})
 
 # ============================ СВОДКА ============================
 def build_summary(tmap, prices):
@@ -1080,37 +1104,6 @@ def html_levels_block(setups, decimals):
         )
     return '<div class="ref">' + "".join(rows) + '</div>'
 
-# ============================ БИРЖЕВОЙ ГРАФИК (для вкладки "Позиция") ============================
-def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
-    if df is None or df.empty:
-        st.info(f"Нет данных для {title}"); return
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
-                        row_heights=[0.75, 0.25], specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
-    fig.add_trace(go.Ohlc(x=df["begin"], open=df["open"], high=df["high"], low=df["low"],
-                          close=df["close"], increasing_line_color="black",
-                          decreasing_line_color="black", name="Цена", showlegend=False),
-                  row=1, col=1, secondary_y=False)
-    fig.add_trace(go.Bar(x=df["begin"], y=df["volume"], marker_color="black",
-                         name="Объём", showlegend=False), row=2, col=1)
-    fig.update_layout(title=dict(text=title, font=dict(size=11)), height=320,
-                      margin=dict(l=6, r=6, t=28, b=12), plot_bgcolor="white",
-                      paper_bgcolor="white", hovermode=False, showlegend=False)
-    _x_min = df["begin"].min(); _x_max = df["begin"].max()
-    if pd.notna(_x_min) and pd.notna(_x_max):
-        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
-        if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
-        _x_ext = _x_max + _step * 15
-        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
-                         gridcolor="rgba(0,0,0,0.05)", rangeslider_visible=False,
-                         row=1, col=1, showspikes=False, fixedrange=True)
-        fig.update_xaxes(type='date', range=[_x_min, _x_ext], showgrid=True,
-                         gridcolor="rgba(0,0,0,0.05)", row=2, col=1, showspikes=False, fixedrange=True)
-    if current_price:
-        fig.add_hline(y=current_price, line=dict(color="#1D4ED8", width=2, dash="dash"), row=1, col=1)
-    st.plotly_chart(fig, use_container_width=True, key=key,
-                    config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
-                            "scrollZoom": False, "doubleClick": False, "showTips": False, "responsive": True})
-
 # ============================ СТРАНИЦА ============================
 st.set_page_config(page_title="Калькулятор опционов QCKSLVR TRADING",
                    layout="centered", initial_sidebar_state="expanded")
@@ -1120,6 +1113,7 @@ if "cache_cleared_v1" not in st.session_state:
     st.cache_data.clear()
     st.session_state["cache_cleared_v1"] = True
 
+# Загрузка данных
 sheet_deposit, sheet_map, sheet_meta, tariff_name_raw = load_sheet_data()
 option_comm_book, option_comm_meta = load_option_commissions()
 comm_pct_opt, comm_min_opt, resolved_tariff_opt, tariff_found_opt = resolve_commission(
@@ -1129,16 +1123,39 @@ level_cells = sum(1 for ss in sheet_map.values() for s in ss
                   if s.get("buy_level") is not None or s.get("sell_level") is not None)
 st.markdown(html_app_title(level_cells), unsafe_allow_html=True)
 
+# ── ВЫБОР АКТИВА ──
 sheet_tickers = sorted(sheet_map.keys())
 if not sheet_tickers:
     st.warning("Таблица оповещений пуста или недоступна.")
     st.stop()
 
-ticker = st.selectbox("Тикер БА", sheet_tickers,
+if "only_sheet_tickers" not in st.session_state:
+    st.session_state["only_sheet_tickers"] = True
+only_from_sheet = st.checkbox("Только тикеры из таблицы",
+                              value=st.session_state["only_sheet_tickers"],
+                              key="only_sheet_tickers_checkbox",
+                              help="Если снято — показываются все тикеры MOEX")
+st.session_state["only_sheet_tickers"] = only_from_sheet
+
+if only_from_sheet:
+    ticker_options = sheet_tickers
+else:
+    all_iss_tickers = []
+    for cat_name, instruments in MOEX_INSTRUMENTS.items():
+        for ticker_code, (cat, name) in instruments.items():
+            all_iss_tickers.append(ticker_code)
+    ticker_options = sorted(set(all_iss_tickers))
+
+if not ticker_options:
+    st.warning("Нет доступных тикеров.")
+    st.stop()
+
+ticker = st.selectbox("Тикер БА", ticker_options,
                       key="side_ticker", label_visibility="collapsed")
 dec = 2
 setups = sheet_map.get(ticker.upper(), [])
 
+# ── ЦЕНЫ ТИКЕРОВ ──
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_prices(tmap):
     prices = {}
@@ -1158,6 +1175,7 @@ summary_all = build_summary(sheet_map, prices)
 hot_count = sum(1 for x in summary_all if x["state"] == "reached")
 cur_price = prices.get(ticker.upper())
 
+# ── ОТЛОЖЕННОЕ ПРИМЕНЕНИЕ СЕТАПА (ДО сайдбара!) ──
 _pending = st.session_state.pop("_pending_setup", None)
 if _pending:
     if _pending.get("a") is not None: st.session_state["point_a_input"] = float(_pending["a"])
@@ -1168,6 +1186,8 @@ with st.sidebar:
     st.header("Депозит и риск на сделку")
     deposit = st.number_input("Депозит, руб.", min_value=0.0, value=float(sheet_deposit),
                               step=1000.0, format="%.2f", key="deposit_input")
+    st.markdown(f'<div class="ref"><div class="ref-row">Таблица&nbsp;B1: <b>{fmt_n(sheet_deposit, 2)}</b> руб.</div></div>',
+                unsafe_allow_html=True)
     risk_pct = st.number_input("Риск на сделку, %", min_value=0.1, max_value=100.0,
                                value=1.0, step=0.1, key="risk_pct_input")
     st.divider()
@@ -1566,8 +1586,6 @@ with tab_position:
     if "positions" not in st.session_state: st.session_state.positions = []
     _asset_now = ticker.upper()
     _atype_now = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
-    _series_now = st.session_state.get("board_series_code", "")
-    _expiry_now = st.session_state.get("board_expiry", "")
 
     def _calc_comm(price, qty=1, instr_type="Опцион", atype=None):
         if atype is None: atype = instr_type if instr_type in LOT_SIZES else "Акция"
@@ -1584,17 +1602,42 @@ with tab_position:
         try: return float(v) if v and v > 0 else 0.0
         except Exception: return 0.0
 
-    with st.container(border=True):
-        st.markdown("**➕ Добавить позицию**")
-        if not (_asset_now and _atype_now and _series_now):
-            st.warning("Сначала выберите актив и серию на вкладке «Доска».")
-        else:
-            _all_series = fetch_all_series_for_asset(_asset_now, _atype_now) or st.session_state.get("board_series_list", [])
-            _series_labels = [format_series_label(s["expiry"]) for s in _all_series]
-            _series_by_label = {lab: s for lab, s in zip(_series_labels, _all_series)}
-            _default_series_idx = 0
-            for _i, _s in enumerate(_all_series):
-                if _s.get("code") == _series_now: _default_series_idx = _i; break
+    # 🔧 ВЫБОР СЕРИИ ДЛЯ КАЛЕНДАРНОГО СПРЕДА
+    st.markdown("#### 📅 Выбор опционной серии")
+    _all_series_pos = fetch_all_series_for_asset(_asset_now, _atype_now) or []
+    if not _all_series_pos:
+        st.warning(f"Нет доступных серий для {_asset_now} ({_atype_now}). Сначала загрузите серии на вкладке «Доска».")
+    else:
+        _series_labels_pos = [format_series_label(s["expiry"]) for s in _all_series_pos]
+        _series_by_label_pos = {lab: s for lab, s in zip(_series_labels_pos, _all_series_pos)}
+        _current_series_pos = st.session_state.get("board_series_code", "")
+        _current_idx_pos = 0
+        for _i, _s in enumerate(_all_series_pos):
+            if _s.get("code") == _current_series_pos:
+                _current_idx_pos = _i; break
+        _selected_series_label = st.selectbox(
+            "Серия опциона (для календарного спреда можно выбирать разные серии)",
+            _series_labels_pos,
+            index=_current_idx_pos,
+            key="position_series_select",
+            help="Выберите серию для этой ноги. Для календарного спреда добавьте вторую ногу с другой серией."
+        )
+        _selected_series_pos = _series_by_label_pos[_selected_series_label]
+        _series_now = _selected_series_pos["code"]
+        _expiry_now = _selected_series_pos["expiry"]
+        st.session_state["board_series_code"] = _series_now
+        st.session_state["board_expiry"] = _expiry_now
+        try:
+            _exp_d = datetime.strptime(_expiry_now, "%Y-%m-%d").date()
+            _days_to = (_exp_d - date.today()).days
+            _days_color = "#d32f2f" if _days_to < 14 else ("#e6a500" if _days_to < 30 else "#00a651")
+            st.caption(f"Выбрана серия: **{_selected_series_label}** (код: {_series_now}) · "
+                       f"до экспирации: <b style='color:{_days_color};'>{_days_to} дн.</b>")
+        except Exception:
+            st.caption(f"Выбрана серия: **{_selected_series_label}** (код: {_series_now})")
+
+        with st.container(border=True):
+            st.markdown("**➕ Добавить позицию**")
             try: board = fetch_optionboard(_asset_now, _atype_now, _series_now)
             except Exception as e: st.error(f"Не удалось загрузить доску: {e}"); board = None
             if board:
@@ -1837,6 +1880,8 @@ with tab_position:
             with _m1: st.metric("Макс +", f"{float(np.max(pnl_arr)):+,.0f} ₽")
             with _m2: st.metric("Макс −", f"{float(np.min(pnl_arr)):+,.0f} ₽")
             with _m3: st.metric("ТБ", f"{len(be_points)} шт.")
+
+    # 🔧 БИРЖЕВЫЕ ГРАФИКИ ПОД СПОЙЛЕРАМИ
     st.markdown("**📊 Биржевые графики**")
     try:
         _eng, _mkt = _get_engine_market(_atype_now)
@@ -1847,11 +1892,12 @@ with tab_position:
         for _df, _title, _key in ((_df_d1, f"D1 — {_asset_now}", "chart_d1_tab"),
                                   (_df_h1, f"H1 — {_asset_now}", "chart_h1_tab")):
             if _df is None or _df.empty: continue
-            _render_chart(_df, _title, _key, [], 0.0, 0.0, _current_price_ch)
+            with st.expander(f"📈 {_title}", expanded=False):
+                _render_chart(_df, _title, _key, [], 0.0, 0.0, _current_price_ch)
     except Exception as e:
         st.warning(f"Не удалось построить графики: {e}")
 
-# ============================ ВКЛАДКА 4: ГРАФИК (КЛАСТЕРЫ) ============================
+# ============================ ВКЛАДКА 4: ГРАФИК С КЛАСТЕРАМИ ============================
 with tab_chart:
     st.markdown("### 📊 График с кластерным анализом")
     st.caption(
@@ -1862,7 +1908,7 @@ with tab_chart:
     _chart_asset = ticker.upper()
     _chart_cat = setups[0].get("category", "Фьючерс") if setups else "Фьючерс"
 
-    # Определяем диапазон A-B
+    # Определяем диапазон A-B (только из пресета таблицы или ручного ввода)
     if active_setup:
         a_val = active_setup.get("a")
         b_val = active_setup.get("b")
@@ -1889,17 +1935,23 @@ with tab_chart:
             f"(размах {price_range:.2f} п.)</div>",
             unsafe_allow_html=True)
 
-        # Бегунок чувствительности (ОБЩИЙ для всех ТФ)
+        # 🔧 Бегунок чувствительности: 0-100, по умолчанию 50 (посередине)
+        # Вправо (100) → POC режим (один крупный кластер)
+        # Влево (0) → высокая детализация (много мелких кластеров)
         sensitivity = st.slider(
-            "🎚️ Чувствительность кластеров, % от диапазона",
-            min_value=0.5, max_value=20.0, value=3.0, step=0.5,
+            "🎚️ Чувствительность кластеров",
+            min_value=0, max_value=100, value=50, step=1,
             key="chart_cluster_sensitivity",
-            help="Меньше значение = больше кластеров (детальнее). "
-                 "Больше = крупнее группы. Применяется ко всем таймфреймам."
+            help="Влево (0) — высокая детализация (много мелких кластеров). "
+                 "Вправо (100) — POC режим (один крупный кластер)."
         )
-        sensitivity_abs = price_range * sensitivity / 100.0
+        # Преобразование: sensitivity_abs = price_range * sensitivity / 100 * 0.2
+        # При sensitivity=50: 10% от диапазона
+        # При sensitivity=100: 20% от диапазона (POC)
+        # При sensitivity=0: 0% (каждый бар отдельный кластер)
+        sensitivity_abs = price_range * sensitivity / 100.0 * 0.2
 
-        # Загрузка баров
+        # Загрузка баров (выходные уже удалены в fetch_bars)
         try:
             _eng, _mkt = _get_engine_market(_chart_cat)
             _secid = resolve_underlying_secid(_chart_asset, _chart_cat) or _chart_asset
@@ -1956,8 +2008,7 @@ with tab_chart:
             "border-radius:8px; padding:10px 14px; margin-top:12px; "
             "font-size:.82rem;'>"
             "<b style='color:#9c00ff;'>■</b> Фиолетовые зоны — кластеры "
-            "ценового диапазона A-B. Чем насыщеннее цвет, тем больше объём "
-            "в кластере.<br>"
+            "ценового диапазона A-B (прозрачность 25%).<br>"
             "<b style='color:#0E9F6E;'>— —</b> Точка A (нижняя граница)<br>"
             "<b style='color:#E02424;'>— —</b> Точка B (верхняя граница)<br>"
             "<b style='color:#1D4ED8;'>· ·</b> Текущая цена БА"
