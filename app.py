@@ -978,20 +978,27 @@ def calculate_volume_profile(df, tf_name="H1", threshold_pct=50, sensitivity=3.0
 # ============================ КЛАСТЕРНЫЙ ГРАФИК ============================
 def build_cluster_chart(df, clusters, price_min, price_max,
                         current_price, tf_name, threshold_pct,
-                        tf_code="H1"):
+                        tf_code="H1", zoom_pct=100):
     fig = make_subplots(
         rows=2, cols=1, shared_xaxes=True,
         vertical_spacing=0.05, row_heights=[0.75, 0.25],
         specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
 
+    # Вычисляем количество баров для отображения (не менее 10)
+    n_bars = max(10, int(len(df) * (zoom_pct / 100.0)))
+    df_view = df.iloc[-n_bars:].copy()
+    
+    # Цвета объемов считаем по всему df, но отображаем только последние n_bars
+    all_colors = get_volume_colors(df, tf_code, sensitivity=3.0)
+    vol_colors_view = all_colors[-n_bars:]
+
     fig.add_trace(go.Ohlc(
-        x=df["begin"], open=df["open"], high=df["high"], low=df["low"], close=df["close"],
+        x=df_view["begin"], open=df_view["open"], high=df_view["high"], low=df_view["low"], close=df_view["close"],
         increasing_line_color="black", decreasing_line_color="black",
         name="Цена", showlegend=False), row=1, col=1, secondary_y=False)
 
-    vol_colors = get_volume_colors(df, tf_code, sensitivity=3.0)
     fig.add_trace(go.Bar(
-        x=df["begin"], y=df["volume"], marker_color=vol_colors,
+        x=df_view["begin"], y=df_view["volume"], marker_color=vol_colors_view,
         name="Объём", showlegend=False), row=2, col=1)
 
     for cl in clusters:
@@ -1017,11 +1024,12 @@ def build_cluster_chart(df, clusters, price_min, price_max,
         plot_bgcolor="white", paper_bgcolor="white",
         hovermode="x unified", showlegend=False)
 
-    _x_min = df["begin"].min(); _x_max = df["begin"].max()
+    _x_min = df_view["begin"].min(); _x_max = df_view["begin"].max()
     if pd.notna(_x_min) and pd.notna(_x_max):
-        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
+        _step = df_view["begin"].diff().dropna().median() if len(df_view) >= 2 else pd.Timedelta(days=1)
         if pd.isna(_step) or _step <= pd.Timedelta(0): _step = pd.Timedelta(days=1)
-        _x_ext = _x_max + _step * 5
+        _x_ext = _x_max + _step * 15  # Увеличенный отступ справа
+        
         fig.update_xaxes(type="date", range=[_x_min, _x_ext],
                          showgrid=True, gridcolor="rgba(0,0,0,0.05)",
                          rangeslider_visible=False, row=1, col=1,
@@ -2655,6 +2663,12 @@ with tab_chart:
             key="cluster_sens_slider",
             help="Правее — только крупнейшие POC-зоны · Левее — больше уровней",
         )
+        
+        _zoom_slider = st.slider(
+            "Масштаб графика (видимые бары)", min_value=10, max_value=100, value=100, step=5,
+            key="cluster_zoom_slider",
+            help="Правее — вся история · Левее — увеличение последних баров"
+        )
 
         _tf_sel_chart = st.selectbox(
             "Таймфрейм", TF_CODES, index=1,
@@ -2691,11 +2705,26 @@ with tab_chart:
                 cur_price, TF_LABELS_MAP[_tf_sel_chart],
                 _sens_slider,
                 tf_code=_tf_sel_chart,
+                zoom_pct=_zoom_slider,
             )
-            st.plotly_chart(_fig_cl, use_container_width=True, key=f"cluster_chart_{_asset_chart}_{_tf_sel_chart}",
+            st.plotly_chart(_fig_cl, use_container_width=True, key=f"cluster_chart_{_asset_chart}_{_tf_sel_chart}_{_zoom_slider}",
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False,
                                     "responsive": True})
+            
+            if _clusters_h1:
+                _min_c = min(c['low'] for c in _clusters_h1)
+                _max_c = max(c['high'] for c in _clusters_h1)
+                st.markdown(
+                    f"<div style='background:#f0f4f8; border-radius:8px; padding:8px 14px; margin-top:10px; font-size:.85rem; text-align:center;'>"
+                    f"Ценовой диапазон POC-кластеров: <b style='color:#0E9F6E;'>{fmt_px(_min_c, dec)}</b> – "
+                    f"<b style='color:#E02424;'>{fmt_px(_max_c, dec)}</b>"
+                    f"</div>",
+                    unsafe_allow_html=True
+                )
+            else:
+                st.caption("Кластеры не найдены (попробуйте снизить порог объёма).")
+            
             st.caption(
                 f"Диапазон A–B: **{fmt_px(_range_lo, dec)} – {fmt_px(_range_hi, dec)}** · "
                 f"POC-зон: **{len(_clusters_h1)}** · threshold: **{_sens_slider}%** · "
