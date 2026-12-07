@@ -1104,15 +1104,31 @@ APP_CSS = """
 }
 html,body,[class*="css"]{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;}
 .stApp{background:radial-gradient(1100px 420px at 12% -8%,#E6EDFB 0%,rgba(230,237,251,0) 62%),radial-gradient(760px 380px at 104% 4%,#E4F5EE 0%,rgba(228,245,238,0) 58%),var(--paper);}
-.block-container{padding-top:3.5rem;padding-bottom:1.1rem;max-width:760px;}
+
+/* Основной контейнер: даем отступ сверху, чтобы не налезать на кнопку */
+.block-container{padding-top:3.5rem!important;padding-bottom:1.1rem;max-width:760px;}
+
+/* Скрываем только меню и футер, не трогая хедер целиком */
 #MainMenu,footer{visibility:hidden;}
+
+/* Делаем шапку прозрачной, но она остается на месте (кнопка сайдбара видна) */
 header[data-testid="stHeader"] {
     background: transparent !important;
     z-index: 999999 !important;
 }
-div[data-testid="stToolbar"] {
+
+/* Скрываем только кнопку Deploy, чтобы не загромождать экран */
+[data-testid="stAppDeployButton"] {
     display: none !important;
 }
+
+/* Убедимся, что кнопка разворачивания сайдбара всегда видима */
+[data-testid="stSidebarCollapsedControl"] {
+    display: flex !important;
+    visibility: visible !important;
+    z-index: 9999999 !important;
+}
+
 a[href="#main-content"],.skip-link{display:none!important;}
 .app-title{display:flex;align-items:center;justify-content:space-between;gap:10px;background:linear-gradient(104deg,var(--ink) 0%,var(--ink2) 46%,#22357A 100%);color:#fff;border-radius:10px;padding:8px 12px;margin-bottom:9px;box-shadow:0 6px 18px -10px rgba(11,18,32,.75);}
 .app-title h1{font-size:.95rem;font-weight:700;margin:0;letter-spacing:.2px;}
