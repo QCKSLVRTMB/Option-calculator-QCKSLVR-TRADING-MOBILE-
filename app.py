@@ -264,6 +264,124 @@ def fetch_all_moex_tickers():
         pass
     return []
 
+# ============================ G-КРИВАЯ (БЕЗРИСКОВАЯ СТАВКА) ============================
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_g_curve_params():
+    url = "https://iss.moex.com/iss/engines/stock/zcyc/securities.json"
+    data = iss_get_json(url, timeout=15)
+    if data is None: return None
+    params = data.get('params', {})
+    columns = params.get('columns', [])
+    values = params.get('data', [])
+    if not columns or not values: return None
+    df = pd.DataFrame(values, columns=columns)
+    row = df.iloc[0]
+    try:
+        return {'beta0': float(row['B1']), 'beta1': float(row['B2']),
+                'beta2': float(row['B3']), 'tau': float(row['T1']),
+                'g': [float(row[f'G{i}']) for i in range(1, 10)]}
+    except Exception:
+        return None
+
+_GC_A = [0.0, 0.4, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0]
+_GC_B = [0.4, 0.6, 1.0, 1.6, 2.4, 4.0, 6.4, 9.6, 16.0]
+
+def g_curve_yield(t_years: float, p: dict):
+    if p is None or t_years <= 0: return None
+    b0, b1, b2, tau = p['beta0'], p['beta1'], p['beta2'], p['tau']
+    g = p['g']
+    if tau <= 0: tau = 1.0
+    exp_term = math.exp(-t_years / tau)
+    frac = (1 - exp_term) * tau / t_years
+    term1 = b0
+    term2 = b1 * frac
+    term3 = b2 * (frac - exp_term)
+    term4 = 0.0
+    for i in range(9):
+        if _GC_B[i] != 0:
+            term4 += g[i] * math.exp(-((t_years - _GC_A[i]) ** 2) / (_GC_B[i] ** 2))
+    raw = term1 + term2 + term3 + term4
+    rate_pct = raw / 10000.0
+    if rate_pct < 0.5 or rate_pct > 50:
+        rate_pct = raw / 100.0 if raw > 100 else raw
+    return rate_pct
+
+def get_risk_free_rate_for_expiry(expiry_str: str, current_str: str = None):
+    params = fetch_g_curve_params()
+    if params is None: return None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+        cur_date = (datetime.strptime(current_str, "%Y-%m-%d").date()
+                    if current_str else date.today())
+        days = (exp_date - cur_date).days
+        if days <= 0: return None
+        return round(g_curve_yield(days / 365.0, params), 4)
+    except Exception:
+        return None
+
+# ============================ ДИВИДЕНДЫ (SMART-LAB) ============================
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_dividends_smartlab() -> pd.DataFrame:
+    url = "https://smart-lab.ru/dividends/index/order_by_ticker/desc/"
+    headers = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                              "AppleWebKit/537.36 (KHTML, like Gecko) "
+                              "Chrome/120.0 Safari/537.36")}
+    try:
+        r = requests.get(url, headers=headers, timeout=20)
+        r.raise_for_status()
+    except Exception:
+        return pd.DataFrame(columns=["ticker", "dividend_rub", "record_date", "stock_price"])
+    rows = re.findall(r'<tr[^>]*>(.*?)</tr>', r.text, flags=re.DOTALL | re.IGNORECASE)
+    records = []
+    for row_html in rows:
+        cells = re.findall(r'<td[^>]*>(.*?)</td>', row_html, flags=re.DOTALL | re.IGNORECASE)
+        if len(cells) < 10: continue
+        clean = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
+        ticker = clean[1].upper() if len(clean) > 1 else ""
+        if not ticker or not re.match(r'^[A-Z0-9]+$', ticker): continue
+        try:
+            dividend = float(clean[3].replace(",", ".").replace(" ", ""))
+        except Exception:
+            continue
+        date_str = None
+        for idx in (7, 6, 8):
+            if idx < len(clean) and re.match(r'\d{2}\.\d{2}\.\d{4}', clean[idx]):
+                date_str = clean[idx]
+                break
+        if not date_str: continue
+        try:
+            record_date = datetime.strptime(date_str, "%d.%m.%Y").date()
+        except Exception:
+            continue
+        stock_price = None
+        try:
+            price_str = clean[9].replace(",", ".").replace(" ", "").replace("₽", "")
+            stock_price = float(price_str)
+        except Exception:
+            pass
+        records.append({"ticker": ticker, "dividend_rub": dividend,
+                        "record_date": record_date, "stock_price": stock_price})
+    return pd.DataFrame(records)
+
+def get_dividend_yield_for_ticker(ticker: str, expiry_str: str):
+    df = fetch_dividends_smartlab()
+    if df.empty: return None, None, None
+    try:
+        exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+    except Exception:
+        return None, None, None
+    candidates = df[
+        (df["ticker"] == ticker.upper())
+        & (df["record_date"] <= exp_date)
+        & (df["record_date"] >= date.today())
+    ]
+    if candidates.empty: return None, None, None
+    row = candidates.sort_values("record_date").iloc[0]
+    div = float(row["dividend_rub"])
+    price = row["stock_price"]
+    if price is None or price <= 0: return None, None, None
+    return div / price, float(price), row["record_date"]
+
 # ============================ РЕЗОЛВЕР КОДОВ ============================
 _OPTION_CALC_ASSETS = None
 _OPTION_CALC_ASSETS_TS = 0.0
@@ -1622,6 +1740,7 @@ with tab_calc:
                    "sell": active_setup.get("sell_level") if active_setup else None},
         "alert_targets": None, "market_price": cur_price,
     }
+    
     if _board_calc is not None:
         try:
             _calls_inj = _board_calc.get("call") or []
@@ -1645,6 +1764,31 @@ with tab_calc:
                                         "iv": float(_iv) if _iv is not None else None})
             _inject["strikes"] = _strikes_iv_inj
         except Exception: pass
+
+    # ВОССТАНОВЛЕННЫЙ БЛОК: Ставка и Дивиденды
+    if _asset_type_ui == "Акция" and st.session_state.calc_selected_expiry:
+        try:
+            _rf_inj = get_risk_free_rate_for_expiry(
+                st.session_state.calc_selected_expiry
+            )
+            _inject["rf_buy"] = _rf_inj
+            _inject["rf_sell"] = _rf_inj
+        except Exception:
+            pass
+        try:
+            _q_inj, _sp_inj, _rd_inj = get_dividend_yield_for_ticker(
+                _asset_canon, st.session_state.calc_selected_expiry
+            )
+            _inject["div_buy"] = _q_inj
+            _inject["div_sell"] = _q_inj
+        except Exception:
+            pass
+    else:
+        _inject["rf_buy"] = 0.0
+        _inject["rf_sell"] = 0.0
+        _inject["div_buy"] = 0.0
+        _inject["div_sell"] = 0.0
+
     _calc_html_path = Path("index.html")
     if not _calc_html_path.exists():
         st.error("Файл `index.html` не найден.")
