@@ -1,4 +1,4 @@
-# app.py — Калькулятор опционов QCKSLVR TRADING (единый файл)
+# app.py — Калькулятор опционов QCKSLVR TRADING (единый файл, исправленный)
 from __future__ import annotations
 import math, re, time, uuid, json, hashlib, urllib3
 from datetime import datetime, date, timedelta
@@ -322,8 +322,7 @@ def zone_ladder_html(info, price, level, lvl_state, decimals):
         return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
     bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
     oor = info.get("outside") is not None
-    oor_cls = " oor" if oor else ""
-    price_line = f'<div class="lad-price{oor_cls}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
     level_line = ""
     if level is not None and lo <= level <= hi:
         cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
@@ -796,7 +795,7 @@ def fetch_series_overview(asset, asset_type_ui):
         expiry = info.get("Дата исполнения", s.get("expiry", "—"))
         try:
             d = datetime.strptime(expiry, "%Y-%m-%d").date()
-            disp = f"{d.strftime('%Y-%m-%d')} ({(d - today).days})"
+            disp = f"{d.strftime('%d.%m.%Y')} ({(d - today).days})"
         except Exception: disp = expiry
         rows.append({"Тип": stype_short, "Экспирация": disp, "_expiry_raw": expiry,
                      "Объём": vol_rub, "Контр": vol_contr, "OI": oi, "Δ OI": oi_ch,
@@ -861,7 +860,7 @@ def fetch_last_price_from_iss(secid, asset_type_ui):
 
 # ============================ БИРЖЕВОЙ ГРАФИК ============================
 def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
-    """Рисует свечной график + объём (без выходных)."""
+    """Рисует свечной график + объём."""
     if df is None or df.empty:
         st.info(f"Нет данных для {title}"); return
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
@@ -1866,6 +1865,4 @@ with tab_position:
             _tot_pnl += _pl
             _tot_delta += (p.get("Дельта") or 0) * _q; _tot_gamma += (p.get("Гамма") or 0) * _q
             _tot_vega += (p.get("Вега") or 0) * _q; _tot_theta += (p.get("Тета") or 0) * _q
-        _pnl_color = "#00a651" if _tot_pnl > 0 else ("#d32f2f" if _tot_pnl < 0 else "#333")
-        _pnl_str = f"{_tot_pnl:+,.2f}"
-        _d
+        _pnl_color = "#00a651" if _tot_
