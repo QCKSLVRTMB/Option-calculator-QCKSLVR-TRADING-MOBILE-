@@ -1765,7 +1765,6 @@ with tab_calc:
             _inject["strikes"] = _strikes_iv_inj
         except Exception: pass
 
-    # ВОССТАНОВЛЕННЫЙ БЛОК: Ставка и Дивиденды
     if _asset_type_ui == "Акция" and st.session_state.calc_selected_expiry:
         try:
             _rf_inj = get_risk_free_rate_for_expiry(
@@ -2590,7 +2589,7 @@ with tab_position:
                                    plot_bgcolor="white", paper_bgcolor="white",
                                    hovermode="x unified", showlegend=False,
                                    xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True))
-            st.plotly_chart(_fig_pay, use_container_width=True, key="payoff_chart",
+            st.plotly_chart(_fig_pay, use_container_width=True, key=f"payoff_chart_{_asset_now}",
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False,
                                     "responsive": True})
@@ -2693,7 +2692,7 @@ with tab_chart:
                 _sens_slider,
                 tf_code=_tf_sel_chart,
             )
-            st.plotly_chart(_fig_cl, use_container_width=True, key=f"cluster_chart_{_tf_sel_chart}",
+            st.plotly_chart(_fig_cl, use_container_width=True, key=f"cluster_chart_{_asset_chart}_{_tf_sel_chart}",
                             config={"staticPlot": True, "displayModeBar": False, "displaylogo": False,
                                     "scrollZoom": False, "doubleClick": False, "showTips": False,
                                     "responsive": True})
