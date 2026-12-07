@@ -322,7 +322,8 @@ def zone_ladder_html(info, price, level, lvl_state, decimals):
         return f'<div class="lad-band z{z}" style="top:{top:.3f}%;height:{max(bot - top, 0):.3f}%"><i>{z}</i></div>'
     bands = band(a, p1, 1) + band(p1, p2, 2) + band(p2, b, 3)
     oor = info.get("outside") is not None
-    price_line = f'<div class="lad-price{" oor" if oor else ""}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
+    oor_cls = " oor" if oor else ""
+    price_line = f'<div class="lad-price{oor_cls}" style="top:{y(price):.3f}%"><span class="dot"></span></div>'
     level_line = ""
     if level is not None and lo <= level <= hi:
         cls = "hit" if lvl_state == "reached" else ("off" if lvl_state == "expired" else "")
@@ -412,6 +413,170 @@ def calc_commission(premium, pct=DEFAULT_COMM_PCT, min_comm=DEFAULT_COMM_MIN, qt
     lot = LOT_SIZES.get(atype, 1)
     turnover = abs(premium) * abs(qty) * lot
     return max((pct / 100.0) * turnover, min_comm)
+
+# ============================ КЛАСТЕРНЫЙ АНАЛИЗ ============================
+def compute_cluster_profile(df, price_min, price_max, sensitivity, n_levels=100):
+    """Вычисляет профиль кластеров по методу наложения прямоугольников."""
+    if df is None or df.empty:
+        return np.array([]), np.array([]), np.array([])
+    
+    mask = (df["high"] >= price_min) & (df["low"] <= price_max)
+    df_in = df[mask].copy().reset_index(drop=True)
+    if df_in.empty:
+        return np.array([]), np.array([]), np.array([])
+    
+    # Фильтрация по объёму: бар значимый, если volume > двух предыдущих
+    significant_mask = [False] * len(df_in)
+    for i in range(2, len(df_in)):
+        vol = float(df_in.iloc[i]["volume"])
+        vol_prev1 = float(df_in.iloc[i-1]["volume"])
+        vol_prev2 = float(df_in.iloc[i-2]["volume"])
+        if vol > vol_prev1 and vol > vol_prev2:
+            significant_mask[i] = True
+    
+    # Бары 10:00 (открытие сессии) — всегда включаем
+    for i in range(len(df_in)):
+        ts = df_in.iloc[i]["begin"]
+        if hasattr(ts, 'hour') and ts.hour == 10 and ts.minute == 0:
+            significant_mask[i] = True
+    
+    # Если нет значимых баров — берём все
+    if sum(significant_mask) == 0:
+        significant_mask = [True] * len(df_in)
+    
+    df_sig = df_in[significant_mask]
+    
+    # Дискретизация ценового диапазона
+    price_levels = np.linspace(price_min, price_max, n_levels)
+    buy_profile = np.zeros(n_levels)
+    sell_profile = np.zeros(n_levels)
+    
+    for _, row in df_sig.iterrows():
+        open_p = float(row["open"])
+        close_p = float(row["close"])
+        high_p = float(row["high"])
+        low_p = float(row["low"])
+        
+        if open_p < close_p:
+            # Бычий бар: диапазон [low, close] — фиолетовый
+            bar_low = low_p
+            bar_high = close_p
+            profile = buy_profile
+        elif open_p > close_p:
+            # Медвежий бар: диапазон [close, high] — розовый
+            bar_low = close_p
+            bar_high = high_p
+            profile = sell_profile
+        else:
+            continue  # дойжи игнорируем
+        
+        mask_level = (price_levels >= bar_low) & (price_levels <= bar_high)
+        profile[mask_level] += 1
+    
+    # Применяем порог чувствительности
+    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
+    threshold = max_overlaps * (1 - sensitivity / 100.0)
+    
+    buy_profile[buy_profile < threshold] = 0
+    sell_profile[sell_profile < threshold] = 0
+    
+    return buy_profile, sell_profile, price_levels
+
+
+def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
+                        price_min, price_max, current_price, tf_name, sensitivity):
+    """Строит свечной график + объём + кластеры-полосы (наложение прямоугольников)."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True,
+        vertical_spacing=0.05, row_heights=[0.75, 0.25],
+        specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
+
+    # Свечи
+    fig.add_trace(go.Ohlc(
+        x=df["begin"], open=df["open"], high=df["high"],
+        low=df["low"], close=df["close"],
+        increasing_line_color="black", decreasing_line_color="black",
+        name="Цена", showlegend=False
+    ), row=1, col=1, secondary_y=False)
+
+    # Объём
+    fig.add_trace(go.Bar(
+        x=df["begin"], y=df["volume"], marker_color="black",
+        name="Объём", showlegend=False
+    ), row=2, col=1)
+
+    # Кластеры — горизонтальные полосы
+    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
+    price_step = (price_max - price_min) / max(len(price_levels) - 1, 1)
+    
+    for i, price in enumerate(price_levels):
+        b = buy_profile[i]
+        s = sell_profile[i]
+        
+        # Фиолетовые полосы (покупки)
+        if b > 0:
+            alpha = 0.15 + 0.60 * (b / max_overlaps)
+            fig.add_shape(
+                type="rect",
+                xref="x domain", x0=0, x1=1,
+                yref="y", y0=price - price_step/2, y1=price + price_step/2,
+                fillcolor=f"rgba(156, 0, 255, {alpha:.2f})",
+                line=dict(width=0),
+                layer="below", row=1, col=1
+            )
+        
+        # Розовые полосы (продажи)
+        if s > 0:
+            alpha = 0.15 + 0.60 * (s / max_overlaps)
+            fig.add_shape(
+                type="rect",
+                xref="x domain", x0=0, x1=1,
+                yref="y", y0=price - price_step/2, y1=price + price_step/2,
+                fillcolor=f"rgba(251, 146, 240, {alpha:.2f})",
+                line=dict(width=0),
+                layer="below", row=1, col=1
+            )
+
+    # Линии A и B
+    fig.add_hline(y=price_min, line=dict(color="#0E9F6E", width=2, dash="dash"),
+                  row=1, col=1,
+                  annotation_text=f"A {price_min:.2f}",
+                  annotation_position="bottom right",
+                  annotation_font_color="#0E9F6E")
+    fig.add_hline(y=price_max, line=dict(color="#E02424", width=2, dash="dash"),
+                  row=1, col=1,
+                  annotation_text=f"B {price_max:.2f}",
+                  annotation_position="top right",
+                  annotation_font_color="#E02424")
+
+    # Текущая цена
+    if current_price and current_price > 0:
+        fig.add_hline(y=current_price,
+                      line=dict(color="#1D4ED8", width=2, dash="dot"),
+                      row=1, col=1)
+
+    fig.update_layout(
+        title=f"{tf_name} · чувств.: {sensitivity}/100",
+        height=420,
+        margin=dict(l=6, r=6, t=40, b=12),
+        plot_bgcolor="white", paper_bgcolor="white",
+        hovermode="x unified", showlegend=False
+    )
+
+    _x_min = df["begin"].min()
+    _x_max = df["begin"].max()
+    if pd.notna(_x_min) and pd.notna(_x_max):
+        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
+        if pd.isna(_step) or _step <= pd.Timedelta(0):
+            _step = pd.Timedelta(days=1)
+        _x_ext = _x_max + _step * 5
+        fig.update_xaxes(type="date", range=[_x_min, _x_ext],
+                         showgrid=True, gridcolor="rgba(0,0,0,0.05)",
+                         rangeslider_visible=False, row=1, col=1)
+        fig.update_xaxes(type="date", range=[_x_min, _x_ext],
+                         showgrid=True, gridcolor="rgba(0,0,0,0.05)", row=2, col=1)
+
+    return fig
 
 # ============================ GOOGLE SHEETS ============================
 @st.cache_data(ttl=900, show_spinner=False)
@@ -694,175 +859,9 @@ def fetch_last_price_from_iss(secid, asset_type_ui):
         if val and val > 0: return {"last": float(val)}
     return {"last": None}
 
-# ============================ КЛАСТЕРНЫЙ АНАЛИЗ (НАЛОЖЕНИЕ ПРЯМОУГОЛЬНИКОВ) ============================
-def compute_cluster_profile(df, price_min, price_max, sensitivity, n_levels=100):
-    """
-    Вычисляет профиль кластеров по методу наложения прямоугольников.
-    Возвращает (buy_profile, sell_profile, price_levels).
-    """
-    if df is None or df.empty:
-        return np.array([]), np.array([]), np.array([])
-    
-    mask = (df["high"] >= price_min) & (df["low"] <= price_max)
-    df_in = df[mask].copy().reset_index(drop=True)
-    if df_in.empty:
-        return np.array([]), np.array([]), np.array([])
-    
-    # Фильтрация по объёму: бар значимый, если volume > двух предыдущих
-    significant_mask = [False] * len(df_in)
-    for i in range(2, len(df_in)):
-        vol = float(df_in.iloc[i]["volume"])
-        vol_prev1 = float(df_in.iloc[i-1]["volume"])
-        vol_prev2 = float(df_in.iloc[i-2]["volume"])
-        if vol > vol_prev1 and vol > vol_prev2:
-            significant_mask[i] = True
-    
-    # Бары 10:00 (открытие сессии) — всегда включаем
-    for i in range(len(df_in)):
-        ts = df_in.iloc[i]["begin"]
-        if hasattr(ts, 'hour') and ts.hour == 10 and ts.minute == 0:
-            significant_mask[i] = True
-    
-    # Если нет значимых баров — берём все
-    if sum(significant_mask) == 0:
-        significant_mask = [True] * len(df_in)
-    
-    df_sig = df_in[significant_mask]
-    
-    # Дискретизация ценового диапазона
-    price_levels = np.linspace(price_min, price_max, n_levels)
-    buy_profile = np.zeros(n_levels)
-    sell_profile = np.zeros(n_levels)
-    
-    for _, row in df_sig.iterrows():
-        open_p = float(row["open"])
-        close_p = float(row["close"])
-        high_p = float(row["high"])
-        low_p = float(row["low"])
-        
-        if open_p < close_p:
-            # Бычий бар: диапазон [low, close] — фиолетовый
-            bar_low = low_p
-            bar_high = close_p
-            profile = buy_profile
-        elif open_p > close_p:
-            # Медвежий бар: диапазон [close, high] — розовый
-            bar_low = close_p
-            bar_high = high_p
-            profile = sell_profile
-        else:
-            continue  # дойжи игнорируем
-        
-        mask_level = (price_levels >= bar_low) & (price_levels <= bar_high)
-        profile[mask_level] += 1
-    
-    # Применяем порог чувствительности
-    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
-    threshold = max_overlaps * (1 - sensitivity / 100.0)
-    
-    buy_profile[buy_profile < threshold] = 0
-    sell_profile[sell_profile < threshold] = 0
-    
-    return buy_profile, sell_profile, price_levels
-
-
-def build_cluster_chart(df, buy_profile, sell_profile, price_levels,
-                        price_min, price_max, current_price, tf_name, sensitivity):
-    """Строит свечной график + объём + кластеры-полосы (наложение прямоугольников)."""
-    fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True,
-        vertical_spacing=0.05, row_heights=[0.75, 0.25],
-        specs=[[{"secondary_y": True}], [{"secondary_y": False}]])
-
-    # Свечи
-    fig.add_trace(go.Ohlc(
-        x=df["begin"], open=df["open"], high=df["high"],
-        low=df["low"], close=df["close"],
-        increasing_line_color="black", decreasing_line_color="black",
-        name="Цена", showlegend=False
-    ), row=1, col=1, secondary_y=False)
-
-    # Объём
-    fig.add_trace(go.Bar(
-        x=df["begin"], y=df["volume"], marker_color="black",
-        name="Объём", showlegend=False
-    ), row=2, col=1)
-
-    # 🔧 Кластеры — горизонтальные полосы
-    max_overlaps = max(buy_profile.max(), sell_profile.max(), 1)
-    price_step = (price_max - price_min) / max(len(price_levels) - 1, 1)
-    
-    for i, price in enumerate(price_levels):
-        b = buy_profile[i]
-        s = sell_profile[i]
-        
-        # Фиолетовые полосы (покупки)
-        if b > 0:
-            alpha = 0.15 + 0.60 * (b / max_overlaps)
-            fig.add_shape(
-                type="rect",
-                xref="x domain", x0=0, x1=1,
-                yref="y", y0=price - price_step/2, y1=price + price_step/2,
-                fillcolor=f"rgba(156, 0, 255, {alpha:.2f})",
-                line=dict(width=0),
-                layer="below", row=1, col=1
-            )
-        
-        # Розовые полосы (продажи)
-        if s > 0:
-            alpha = 0.15 + 0.60 * (s / max_overlaps)
-            fig.add_shape(
-                type="rect",
-                xref="x domain", x0=0, x1=1,
-                yref="y", y0=price - price_step/2, y1=price + price_step/2,
-                fillcolor=f"rgba(251, 146, 240, {alpha:.2f})",
-                line=dict(width=0),
-                layer="below", row=1, col=1
-            )
-
-    # Линии A и B
-    fig.add_hline(y=price_min, line=dict(color="#0E9F6E", width=2, dash="dash"),
-                  row=1, col=1,
-                  annotation_text=f"A {price_min:.2f}",
-                  annotation_position="bottom right",
-                  annotation_font_color="#0E9F6E")
-    fig.add_hline(y=price_max, line=dict(color="#E02424", width=2, dash="dash"),
-                  row=1, col=1,
-                  annotation_text=f"B {price_max:.2f}",
-                  annotation_position="top right",
-                  annotation_font_color="#E02424")
-
-    # Текущая цена
-    if current_price and current_price > 0:
-        fig.add_hline(y=current_price,
-                      line=dict(color="#1D4ED8", width=2, dash="dot"),
-                      row=1, col=1)
-
-    fig.update_layout(
-        title=f"{tf_name} · чувств.: {sensitivity}/100",
-        height=420,
-        margin=dict(l=6, r=6, t=40, b=12),
-        plot_bgcolor="white", paper_bgcolor="white",
-        hovermode="x unified", showlegend=False
-    )
-
-    _x_min = df["begin"].min()
-    _x_max = df["begin"].max()
-    if pd.notna(_x_min) and pd.notna(_x_max):
-        _step = df["begin"].diff().dropna().median() if len(df) >= 2 else pd.Timedelta(days=1)
-        if pd.isna(_step) or _step <= pd.Timedelta(0):
-            _step = pd.Timedelta(days=1)
-        _x_ext = _x_max + _step * 5
-        fig.update_xaxes(type="date", range=[_x_min, _x_ext],
-                         showgrid=True, gridcolor="rgba(0,0,0,0.05)",
-                         rangeslider_visible=False, row=1, col=1)
-        fig.update_xaxes(type="date", range=[_x_min, _x_ext],
-                         showgrid=True, gridcolor="rgba(0,0,0,0.05)", row=2, col=1)
-
-    return fig
-
 # ============================ БИРЖЕВОЙ ГРАФИК ============================
 def _render_chart(df, title, key, strikes, buy_level, sell_level, current_price):
+    """Рисует свечной график + объём (без выходных)."""
     if df is None or df.empty:
         st.info(f"Нет данных для {title}"); return
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
@@ -1177,9 +1176,11 @@ st.markdown(html_app_title(level_cells), unsafe_allow_html=True)
 
 # ── ВЫБОР АКТИВА ──
 sheet_tickers = sorted(sheet_map.keys())
-if not sheet_tickers:
-    st.warning("Таблица оповещений пуста или недоступна.")
-    st.stop()
+all_iss_tickers = []
+for cat_name, instruments in MOEX_INSTRUMENTS.items():
+    for ticker_code, (cat, name) in instruments.items():
+        all_iss_tickers.append(ticker_code)
+all_iss_tickers = sorted(set(all_iss_tickers))
 
 if "only_sheet_tickers" not in st.session_state:
     st.session_state["only_sheet_tickers"] = True
@@ -1190,13 +1191,9 @@ only_from_sheet = st.checkbox("Только тикеры из таблицы",
 st.session_state["only_sheet_tickers"] = only_from_sheet
 
 if only_from_sheet:
-    ticker_options = sheet_tickers
+    ticker_options = sheet_tickers if sheet_tickers else ["Si"]
 else:
-    all_iss_tickers = []
-    for cat_name, instruments in MOEX_INSTRUMENTS.items():
-        for ticker_code, (cat, name) in instruments.items():
-            all_iss_tickers.append(ticker_code)
-    ticker_options = sorted(set(all_iss_tickers))
+    ticker_options = all_iss_tickers
 
 if not ticker_options:
     st.warning("Нет доступных тикеров.")
@@ -1654,7 +1651,7 @@ with tab_position:
         try: return float(v) if v and v > 0 else 0.0
         except Exception: return 0.0
 
-    # 🔧 ВЫБОР СЕРИИ ДЛЯ КАЛЕНДАРНОГО СПРЕДА
+    # ВЫБОР СЕРИИ ДЛЯ КАЛЕНДАРНОГО СПРЕДА
     st.markdown("#### 📅 Выбор опционной серии")
     _all_series_pos = fetch_all_series_for_asset(_asset_now, _atype_now) or []
     if not _all_series_pos:
@@ -1871,18 +1868,4 @@ with tab_position:
             _tot_vega += (p.get("Вега") or 0) * _q; _tot_theta += (p.get("Тета") or 0) * _q
         _pnl_color = "#00a651" if _tot_pnl > 0 else ("#d32f2f" if _tot_pnl < 0 else "#333")
         _pnl_str = f"{_tot_pnl:+,.2f}"
-        _delta_str = f"{_tot_delta:+.2f}"
-        _gamma_str = f"{_tot_gamma:+.3f}"
-        _vega_str = f"{_tot_vega:+.2f}"
-        _theta_str = f"{_tot_theta:+.2f}"
-        _html_parts = [
-            "<div style='background:#f9fbfd;border-radius:8px;padding:6px 8px;font-size:.78rem;",
-            "display:flex;gap:8px;flex-wrap:wrap;justify-content:space-around;'>",
-            f"<span>P&L: <b style='color:{_pnl_color};'>{_pnl_str}</b></span>",
-            f"<span>Delta: <b>{_delta_str}</b></span>",
-            f"<span>Gamma: <b>{_gamma_str}</b></span>",
-            f"<span>Vega: <b>{_vega_str}</b></span>",
-            f"<span>Theta: <b>{_theta_str}</b></span>",
-            "</div>"
-        ]
-        st.markdown("".join(_html_parts), unsafe_allow_html=True)
+        _d
