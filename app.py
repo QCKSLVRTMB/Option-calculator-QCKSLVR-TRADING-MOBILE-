@@ -1443,6 +1443,9 @@ def html_sum_row(x):
     )
 
 def html_levels_block(setups, decimals):
+    """Справка из таблицы (боковое меню).
+    ВАЖНО: HTML собирается в одну строку без переносов, чтобы Markdown
+    не интерпретировал его как code block (4+ пробела в начале → <pre>)."""
     if not setups:
         return '<div class="ref"><div class="ref-row">Тикера нет в таблице</div></div>'
 
@@ -1455,18 +1458,23 @@ def html_levels_block(setups, decimals):
         sl = fmt_px(s.get("sell_level"), decimals) if s.get("sell_level") is not None else "—"
         dir_val = s.get("dir") or "—"
         mv = move_tag_html(s.get("move"))
-        cmt = f'<span style="font-size:0.6rem; color:var(--muted);">💬 {s["comment"]}</span>' if s.get("comment") else ""
+        cmt = (f'<span style="font-size:0.6rem; color:var(--muted);">'
+               f'💬 {s["comment"]}</span>') if s.get("comment") else ""
 
-        rows.append(f'''
-        <div style="display:grid; grid-template-columns: 2.5rem 1fr 1fr 1fr 1fr; gap:4px; font-family:var(--mono); font-size:0.65rem; align-items:center; border-bottom:1px dashed var(--line); padding:4px 0; text-align:center;">
-            <div style="text-align:left;">{cls} {dir_val}</div>
-            <div>{a_t}</div>
-            <div>{b_t}</div>
-            <div style="color:#9c00ff;">{bl}</div>
-            <div style="color:#d81b60;">{sl}</div>
-            <div style="grid-column: 1 / -1; font-size:0.6rem; text-align:left;">{mv} {cmt}</div>
-        </div>
-        ''')
+        row_html = (
+            f'<div style="display:grid;grid-template-columns:2.5rem 1fr 1fr 1fr 1fr;'
+            f'gap:4px;font-family:var(--mono);font-size:0.65rem;align-items:center;'
+            f'border-bottom:1px dashed var(--line);padding:4px 0;text-align:center;">'
+            f'<div style="text-align:left;">{cls} {dir_val}</div>'
+            f'<div>{a_t}</div>'
+            f'<div>{b_t}</div>'
+            f'<div style="color:#9c00ff;">{bl}</div>'
+            f'<div style="color:#d81b60;">{sl}</div>'
+            f'<div style="grid-column:1/-1;font-size:0.6rem;text-align:left;">'
+            f'{mv} {cmt}</div>'
+            f'</div>'
+        )
+        rows.append(row_html)
     return '<div class="ref">' + "".join(rows) + '</div>'
 
 # ============================ СТРАНИЦА ============================
@@ -1521,13 +1529,11 @@ col_ticker, col_cat = st.columns([2, 1], gap="small")
 with col_ticker:
     ticker = st.selectbox("Тикер БА", sheet_tickers, key="side_ticker", label_visibility="collapsed")
 
-# Дефолтная категория из Google Sheets
 _setups_for_cat = _active_map.get(ticker.upper(), [])
 _sheet_default_cat = _setups_for_cat[0].get("category", "Акция") if _setups_for_cat else "Акция"
 if _sheet_default_cat not in CAT_OPTIONS:
     _sheet_default_cat = "Акция"
 
-# Сброс категории при смене тикера
 if _prev_ticker_for_cat != ticker.upper():
     st.session_state["side_ticker_cat"] = _sheet_default_cat
     st.session_state["_cat_last_ticker"] = ticker.upper()
@@ -1560,7 +1566,6 @@ def _load_prices(tmap):
 prices = _load_prices(_active_map)
 cur_price = prices.get(ticker.upper())
 
-# Перезагрузка cur_price по выбранной категории (если отличается от sheet или пусто)
 _sheet_cat_current = setups[0].get("category") if setups else None
 if _sheet_cat_current != selected_category or cur_price is None:
     try:
@@ -2553,7 +2558,6 @@ with tab_position:
         _m3.metric("Σ Δ", f"{_tot_delta:+.2f}")
         _m4.metric("Σ ν", f"{_tot_vega:+.2f}")
 
-        # Payoff график
         st.markdown("**Payoff (на экспирацию)**")
         _visible_positions = [p for p in st.session_state.positions if p.get("visible", True)]
         if _visible_positions:
